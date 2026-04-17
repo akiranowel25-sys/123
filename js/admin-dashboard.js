@@ -44,8 +44,13 @@ function showSection(sectionName) {
 }
 
 // ---- Notification System ----
+// Prefer shared toast when available; fall back to legacy #notification element.
 function showNotification(message, type) {
     type = type || 'success';
+    if (typeof window.showToast === 'function') {
+        window.showToast(message, type);
+        return;
+    }
     var notification = document.getElementById('notification');
     if (!notification) return;
 
@@ -55,6 +60,18 @@ function showNotification(message, type) {
     setTimeout(function() {
         notification.classList.remove('show');
     }, 3000);
+}
+
+// Shared confirm wrapper — returns a Promise-like using callback style for legacy code.
+function adminConfirm(message, onConfirm, opts) {
+    opts = opts || {};
+    if (typeof window.appConfirm === 'function') {
+        window.appConfirm(opts.title || 'Please Confirm', message, function(ok) {
+            if (ok) onConfirm();
+        }, { confirmText: opts.confirmText || 'Yes', cancelText: opts.cancelText || 'Cancel', primary: !!opts.primary });
+        return;
+    }
+    if (confirm(message)) onConfirm();
 }
 
 // ---- Modal Functions ----
@@ -96,32 +113,30 @@ function closeAddServiceModal() {
 
 // ---- User Management ----
 function toggleUserStatus(userId) {
-    if (!confirm('Are you sure you want to change this user\'s status?')) {
-        return;
-    }
+    adminConfirm('Are you sure you want to change this user\'s status?', function() {
+        var formData = new FormData();
+        formData.append('user_id', userId);
+        formData.append('action', 'toggle_user_status');
+        if (window.CSRF_TOKEN) formData.append('csrf_token', window.CSRF_TOKEN);
 
-    var formData = new FormData();
-    formData.append('user_id', userId);
-    formData.append('action', 'toggle_user_status');
-    if (window.CSRF_TOKEN) formData.append('csrf_token', window.CSRF_TOKEN);
-
-    fetch('admin-actions-secure.php', {
-        method: 'POST',
-        body: formData
-    })
-    .then(function(response) { return response.json(); })
-    .then(function(data) {
-        if (data.success) {
-            showNotification('User status updated successfully!');
-            setTimeout(function() { location.reload(); }, 1000);
-        } else {
-            showNotification(data.message || 'Error updating user status', 'error');
-        }
-    })
-    .catch(function(error) {
-        console.error('Error:', error);
-        showNotification('Error updating user status', 'error');
-    });
+        fetch('admin-actions-secure.php', {
+            method: 'POST',
+            body: formData
+        })
+        .then(function(response) { return response.json(); })
+        .then(function(data) {
+            if (data.success) {
+                showNotification('User status updated successfully!');
+                setTimeout(function() { location.reload(); }, 1000);
+            } else {
+                showNotification(data.message || 'Error updating user status', 'error');
+            }
+        })
+        .catch(function(error) {
+            console.error('Error:', error);
+            showNotification('Error updating user status', 'error');
+        });
+    }, { title: 'Change User Status', confirmText: 'Change', primary: true });
 }
 
 function editUser(userId) {
@@ -162,32 +177,30 @@ function editSchedule(scheduleId) {
 }
 
 function deleteSchedule(scheduleId) {
-    if (!confirm('Are you sure you want to delete this schedule?')) {
-        return;
-    }
+    adminConfirm('Are you sure you want to delete this schedule? This cannot be undone.', function() {
+        var formData = new FormData();
+        formData.append('schedule_id', scheduleId);
+        formData.append('action', 'delete_schedule');
+        if (window.CSRF_TOKEN) formData.append('csrf_token', window.CSRF_TOKEN);
 
-    var formData = new FormData();
-    formData.append('schedule_id', scheduleId);
-    formData.append('action', 'delete_schedule');
-    if (window.CSRF_TOKEN) formData.append('csrf_token', window.CSRF_TOKEN);
-
-    fetch('admin-actions-secure.php', {
-        method: 'POST',
-        body: formData
-    })
-    .then(function(response) { return response.json(); })
-    .then(function(data) {
-        if (data.success) {
-            showNotification('Schedule deleted successfully!');
-            setTimeout(function() { location.reload(); }, 1000);
-        } else {
-            showNotification(data.message || 'Error deleting schedule', 'error');
-        }
-    })
-    .catch(function(error) {
-        console.error('Error:', error);
-        showNotification('Error deleting schedule', 'error');
-    });
+        fetch('admin-actions-secure.php', {
+            method: 'POST',
+            body: formData
+        })
+        .then(function(response) { return response.json(); })
+        .then(function(data) {
+            if (data.success) {
+                showNotification('Schedule deleted successfully!');
+                setTimeout(function() { location.reload(); }, 1000);
+            } else {
+                showNotification(data.message || 'Error deleting schedule', 'error');
+            }
+        })
+        .catch(function(error) {
+            console.error('Error:', error);
+            showNotification('Error deleting schedule', 'error');
+        });
+    }, { title: 'Delete Schedule', confirmText: 'Delete' });
 }
 
 // ---- Service Management ----
@@ -198,32 +211,30 @@ function editService(serviceId) {
 }
 
 function toggleServiceStatus(serviceId) {
-    if (!confirm('Are you sure you want to change this service\'s status?')) {
-        return;
-    }
+    adminConfirm('Are you sure you want to change this service\'s status?', function() {
+        var formData = new FormData();
+        formData.append('service_id', serviceId);
+        formData.append('action', 'toggle_service_status');
+        if (window.CSRF_TOKEN) formData.append('csrf_token', window.CSRF_TOKEN);
 
-    var formData = new FormData();
-    formData.append('service_id', serviceId);
-    formData.append('action', 'toggle_service_status');
-    if (window.CSRF_TOKEN) formData.append('csrf_token', window.CSRF_TOKEN);
-
-    fetch('admin-actions-secure.php', {
-        method: 'POST',
-        body: formData
-    })
-    .then(function(response) { return response.json(); })
-    .then(function(data) {
-        if (data.success) {
-            showNotification('Service status updated successfully!');
-            setTimeout(function() { location.reload(); }, 1000);
-        } else {
-            showNotification(data.message || 'Error updating service status', 'error');
-        }
-    })
-    .catch(function(error) {
-        console.error('Error:', error);
-        showNotification('Error updating service status', 'error');
-    });
+        fetch('admin-actions-secure.php', {
+            method: 'POST',
+            body: formData
+        })
+        .then(function(response) { return response.json(); })
+        .then(function(data) {
+            if (data.success) {
+                showNotification('Service status updated successfully!');
+                setTimeout(function() { location.reload(); }, 1000);
+            } else {
+                showNotification(data.message || 'Error updating service status', 'error');
+            }
+        })
+        .catch(function(error) {
+            console.error('Error:', error);
+            showNotification('Error updating service status', 'error');
+        });
+    }, { title: 'Change Service Status', confirmText: 'Change', primary: true });
 }
 
 // ---- Appointment Management ----
@@ -236,7 +247,46 @@ function updateAppointmentStatus(appointmentId) {
 }
 
 function filterAppointments() {
-    showNotification('Filter functionality coming soon!', 'info');
+    var statusEl = document.getElementById('appointmentStatusFilter');
+    var fromEl   = document.getElementById('appointmentDateFrom');
+    var toEl     = document.getElementById('appointmentDateTo');
+    var searchEl = document.getElementById('appointmentSearch');
+
+    var status = statusEl ? (statusEl.value || '').toUpperCase() : '';
+    var from   = fromEl ? fromEl.value : '';
+    var to     = toEl ? toEl.value : '';
+    var search = searchEl ? (searchEl.value || '').trim().toLowerCase() : '';
+
+    var rows = document.querySelectorAll('#appointmentsTableBody tr.js-appointment-row');
+    var visibleCount = 0;
+    rows.forEach(function(row) {
+        var rowStatus = (row.getAttribute('data-status') || '').toUpperCase();
+        var rowDate   = row.getAttribute('data-date') || '';
+        var rowSearch = (row.getAttribute('data-search') || '').toLowerCase();
+
+        var statusMatch = !status || rowStatus === status;
+        var fromMatch = !from || (rowDate && rowDate >= from);
+        var toMatch   = !to   || (rowDate && rowDate <= to);
+        var searchMatch = !search || rowSearch.indexOf(search) !== -1;
+
+        var show = statusMatch && fromMatch && toMatch && searchMatch;
+        row.style.display = show ? '' : 'none';
+        if (show) visibleCount++;
+    });
+
+    var emptyRow = document.getElementById('noAppointmentsRow');
+    if (emptyRow) {
+        if (visibleCount === 0) emptyRow.classList.remove('hidden');
+        else emptyRow.classList.add('hidden');
+    }
+}
+
+function clearAppointmentFilters() {
+    ['appointmentStatusFilter', 'appointmentDateFrom', 'appointmentDateTo', 'appointmentSearch'].forEach(function(id) {
+        var el = document.getElementById(id);
+        if (el) el.value = '';
+    });
+    filterAppointments();
 }
 
 function filterLogs() {

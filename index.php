@@ -6,6 +6,16 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
+/**
+ * Queue an in-app toast to be rendered on the next page render of index.php.
+ * Survives server-side redirects via the PHP session.
+ */
+if (!function_exists('flash_toast')) {
+    function flash_toast($message, $type = 'error') {
+        $_SESSION['__flash_toast'] = ['message' => (string)$message, 'type' => (string)$type];
+    }
+}
+
 // AJAX endpoint: check if email already exists
 if (isset($_GET['action']) && $_GET['action'] === 'check_email' && isset($_GET['email'])) {
     header('Content-Type: application/json; charset=utf-8');
@@ -67,7 +77,7 @@ function handleLogin($conn) {
     $result = mysqli_stmt_get_result($stmt);
 
     if (!$result) {
-        echo "<script>alert('Database error. Please try again.');</script>";
+        flash_toast('Database error. Please try again.', 'error');
         return;
     }
 
@@ -81,7 +91,7 @@ function handleLogin($conn) {
         }
 
         if (!$is_active) {
-            echo "<script>alert('Account is deactivated. Please contact administrator.');</script>";
+            flash_toast('Account is deactivated. Please contact the administrator.', 'error');
             return;
         }
 
@@ -129,10 +139,10 @@ function handleLogin($conn) {
             }
             exit();
         } else {
-            echo "<script>alert('Invalid email or password');</script>";
+            flash_toast('Invalid email or password.', 'error');
         }
     } else {
-        echo "<script>alert('Invalid email or password');</script>";
+        flash_toast('Invalid email or password.', 'error');
     }
 }
 
@@ -152,26 +162,26 @@ function handleRegister($conn) {
 
     // Validate required fields
     if (empty($firstName) || empty($lastName) || empty($email) || empty($phone) || empty($password)) {
-        echo "<script>alert('Please fill in all required fields.');</script>";
+        flash_toast('Please fill in all required fields.', 'error');
         return;
     }
 
     // Validate passwords match
     if ($password !== $confirmPassword) {
-        echo "<script>alert('Passwords do not match');</script>";
+        flash_toast('Passwords do not match.', 'error');
         return;
     }
 
     // Validate password strength
     if (strlen($password) < 6 || !preg_match('/[A-Z]/', $password) || !preg_match('/[a-z]/', $password)
         || !preg_match('/[0-9]/', $password) || !preg_match('/[!@#$%^&*]/', $password)) {
-        echo "<script>alert('Password must be at least 6 characters with uppercase, lowercase, number, and special character.');</script>";
+        flash_toast('Password must be at least 6 characters with uppercase, lowercase, number, and a special character.', 'error');
         return;
     }
 
     // Validate email format
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        echo "<script>alert('Please enter a valid email address.');</script>";
+        flash_toast('Please enter a valid email address.', 'error');
         return;
     }
 
@@ -182,7 +192,7 @@ function handleRegister($conn) {
     $checkResult = mysqli_stmt_get_result($checkStmt);
 
     if ($checkResult && mysqli_num_rows($checkResult) > 0) {
-        echo "<script>alert('Email already registered. Please use a different email or login.');</script>";
+        flash_toast('Email already registered. Please use a different email or log in.', 'error');
         mysqli_stmt_close($checkStmt);
         return;
     }
@@ -191,7 +201,7 @@ function handleRegister($conn) {
     // Validate phone number - Philippine format (9XXXXXXXXX)
     $cleanPhone = preg_replace('/\s+/', '', $phone);
     if (!preg_match('/^9\d{9}$/', $cleanPhone)) {
-        echo "<script>alert('Please enter a valid Philippine mobile number (10 digits starting with 9)');</script>";
+        flash_toast('Please enter a valid Philippine mobile number (10 digits starting with 9).', 'error');
         return;
     }
 
@@ -240,15 +250,15 @@ function handleRegister($conn) {
     } else {
         mysqli_stmt_close($insertStmt);
         error_log("Registration failed: " . mysqli_error($conn));
-        echo "<script>alert('Registration failed. Please try again later.');</script>";
+        flash_toast('Registration failed. Please try again later.', 'error');
     }
 }
 
-// Display success/error messages from session
+// Display success/error messages from session (legacy key)
 if (isset($_SESSION['message'])) {
-    $safeMessage = htmlspecialchars($_SESSION['message'], ENT_QUOTES, 'UTF-8');
-    echo "<script>alert(" . json_encode($safeMessage) . ");</script>";
+    flash_toast($_SESSION['message'], $_SESSION['message_type'] ?? 'info');
     unset($_SESSION['message']);
+    unset($_SESSION['message_type']);
 }
 ?>
 
@@ -713,121 +723,83 @@ if (isset($_SESSION['message'])) {
                 </p>
             </div>
             
-            <!-- Services Carousel -->
+            <!-- Services Carousel (dynamic from DB) -->
             <div class="splide" id="services-carousel">
                 <div class="splide__track">
                     <ul class="splide__list">
-                        <!-- Consultation -->
+                        <?php
+                        // Fetch active services from the database
+                        $servicesQuery = "SELECT id, name, description, duration, cost FROM services WHERE active = 1 ORDER BY id ASC";
+                        $servicesResult = mysqli_query($conn, $servicesQuery);
+
+                        // Fallback default icon (stethoscope) used when no specific match
+                        $defaultServiceIcon = '<path d="M20 6h-4V4c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zM10 4h4v2h-4V4zm6 11h-3v3h-2v-3H8v-2h3v-3h2v3h3v2z"/>';
+
+                        // Map common service names to icons to keep the existing visual feel
+                        $serviceIcons = [
+                            'vaccination' => '<path d="M11 1v4H8l4 4 4-4h-3V1h-2zm-4.83 7L2 12.17l1.41 1.41L5 12l1.41 1.41L5 14.83 6.41 16.24 8 14.66l1.41 1.41-1.41 1.42 1.41 1.41L11 17.32V21h2v-3.68l1.59 1.58 1.41-1.41-1.41-1.42L16 15.07l1.59 1.59 1.41-1.42L17.59 13.83 19 12.41 17.59 11 16 12.59 14.59 11 16 9.59 14.59 8.17 13 9.76 11.41 8.17z"/>',
+                            'checkup'     => '<path d="M12 12.75c1.63 0 3.07.39 4.24.9 1.08.48 1.76 1.56 1.76 2.73V18H6v-1.61c0-1.18.68-2.26 1.76-2.73 1.17-.52 2.61-.91 4.24-.91zM4 13c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm1.13 1.1c-.37-.06-.74-.1-1.13-.1-.99 0-1.93.21-2.78.58C.48 14.9 0 15.62 0 16.43V18h4.5v-1.61c0-.83.23-1.61.63-2.29zM20 13c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm4 3.43c0-.81-.48-1.53-1.22-1.85-.85-.37-1.79-.58-2.78-.58-.39 0-.76.04-1.13.1.4.68.63 1.46.63 2.29V18H24v-1.57zM12 6c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3z"/>',
+                            'clearance'   => '<path d="M23 12l-2.44-2.79.34-3.69-3.61-.82-1.89-3.2L12 2.96 8.6 1.5 6.71 4.69 3.1 5.5l.34 3.7L1 12l2.44 2.79-.34 3.7 3.61.82L8.6 22.5l3.4-1.47 3.4 1.46 1.89-3.19 3.61-.82-.34-3.69L23 12zm-12.91 4.72l-3.8-3.81 1.48-1.48 2.32 2.33 5.85-5.87 1.48 1.48-7.33 7.35z"/>',
+                            'referral'    => '<path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/>',
+                            'ear'         => '<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/>',
+                            'certif'      => '<path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zM6 20V4h7v5h5v11H6zm5-5.5l-1.5 1.5L8 16.5 11.5 20l7-7-1.5-1.5L11 17z"/>',
+                        ];
+
+                        $pickServiceIcon = function ($name) use ($serviceIcons, $defaultServiceIcon) {
+                            $n = strtolower((string)$name);
+                            foreach ($serviceIcons as $needle => $path) {
+                                if (strpos($n, $needle) !== false) return $path;
+                            }
+                            return $defaultServiceIcon;
+                        };
+
+                        $hasService = false;
+                        if ($servicesResult && mysqli_num_rows($servicesResult) > 0) {
+                            while ($svc = mysqli_fetch_assoc($servicesResult)) {
+                                $hasService = true;
+                                $name = htmlspecialchars($svc['name'], ENT_QUOTES, 'UTF-8');
+                                $desc = htmlspecialchars($svc['description'] ?? '', ENT_QUOTES, 'UTF-8');
+                                if ($desc === '') $desc = 'Professional pediatric service available at AlagApp Clinic.';
+                                $cost = (float)$svc['cost'];
+                                $dur  = (int)$svc['duration'];
+                                $iconPath = $pickServiceIcon($svc['name']);
+                                ?>
+                                <li class="splide__slide">
+                                    <div class="card-hover bg-white rounded-xl shadow-lg p-8 text-center border border-gray-100 h-full flex flex-col">
+                                        <div class="service-icon">
+                                            <svg viewBox="0 0 24 24" fill="white"><?php echo $iconPath; ?></svg>
+                                        </div>
+                                        <h3 class="text-2xl font-inter font-semibold text-gray-800 mb-3"><?php echo $name; ?></h3>
+                                        <p class="text-gray-600 mb-4 flex-1"><?php echo $desc; ?></p>
+                                        <div class="flex items-center justify-center gap-3 text-sm text-gray-500 mb-4">
+                                            <?php if ($cost > 0): ?>
+                                                <span class="font-semibold text-primary">&#8369;<?php echo number_format($cost, 2); ?></span>
+                                            <?php endif; ?>
+                                            <?php if ($dur > 0): ?>
+                                                <span><?php echo $dur; ?> min</span>
+                                            <?php endif; ?>
+                                        </div>
+                                        <button onclick="openRegisterModal()" class="text-primary font-semibold hover:underline">Book Now &rarr;</button>
+                                    </div>
+                                </li>
+                                <?php
+                            }
+                        }
+
+                        if (!$hasService):
+                            // Gentle fallback message if the services table is empty
+                        ?>
                         <li class="splide__slide">
                             <div class="card-hover bg-white rounded-xl shadow-lg p-8 text-center border border-gray-100 h-full">
                                 <div class="service-icon">
-                                    <svg viewBox="0 0 24 24" fill="white">
-                                        <path d="M20 6h-4V4c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zM10 4h4v2h-4V4zm6 11h-3v3h-2v-3H8v-2h3v-3h2v3h3v2z"/>
-                                    </svg>
+                                    <svg viewBox="0 0 24 24" fill="white"><?php echo $defaultServiceIcon; ?></svg>
                                 </div>
-                                <h3 class="text-2xl font-inter font-semibold text-gray-800 mb-4">Consultation</h3>
-                                <p class="text-gray-600 mb-6">
-                                    Comprehensive health assessments and medical consultations for children of all ages.
-                                </p>
-                                <button onclick="openRegisterModal()" class="text-primary font-semibold hover:underline">Book Consultation →</button>
+                                <h3 class="text-2xl font-inter font-semibold text-gray-800 mb-4">Services Coming Soon</h3>
+                                <p class="text-gray-600 mb-6">We are updating our service catalog. Please check back soon.</p>
+                                <button onclick="openRegisterModal()" class="text-primary font-semibold hover:underline">Register Now &rarr;</button>
                             </div>
                         </li>
-                        
-                        <!-- Vaccination -->
-                        <li class="splide__slide">
-                            <div class="card-hover bg-white rounded-xl shadow-lg p-8 text-center border border-gray-100 h-full">
-                                <div class="service-icon">
-                                    <svg viewBox="0 0 24 24" fill="white">
-                                        <path d="M11 1v4H8l4 4 4-4h-3V1h-2zm-4.83 7L2 12.17l1.41 1.41L5 12l1.41 1.41L5 14.83 6.41 16.24 8 14.66l1.41 1.41-1.41 1.42 1.41 1.41L11 17.32V21h2v-3.68l1.59 1.58 1.41-1.41-1.41-1.42L16 15.07l1.59 1.59 1.41-1.42L17.59 13.83 19 12.41 17.59 11 16 12.59 14.59 11 16 9.59 14.59 8.17 13 9.76 11.41 8.17z"/>
-                                    </svg>
-                                </div>
-                                <h3 class="text-2xl font-inter font-semibold text-gray-800 mb-4">Vaccination</h3>
-                                <p class="text-gray-600 mb-6">
-                                    Complete immunization services with tracking and reminder systems for optimal health.
-                                </p>
-                                <button onclick="openRegisterModal()" class="text-primary font-semibold hover:underline">Schedule Vaccine →</button>
-                            </div>
-                        </li>
-                        
-                        <!-- Well Baby Checkup -->
-                        <li class="splide__slide">
-                            <div class="card-hover bg-white rounded-xl shadow-lg p-8 text-center border border-gray-100 h-full">
-                                <div class="service-icon">
-                                    <svg viewBox="0 0 24 24" fill="white">
-                                        <path d="M12 12.75c1.63 0 3.07.39 4.24.9 1.08.48 1.76 1.56 1.76 2.73V18H6v-1.61c0-1.18.68-2.26 1.76-2.73 1.17-.52 2.61-.91 4.24-.91zM4 13c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm1.13 1.1c-.37-.06-.74-.1-1.13-.1-.99 0-1.93.21-2.78.58C.48 14.9 0 15.62 0 16.43V18h4.5v-1.61c0-.83.23-1.61.63-2.29zM20 13c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm4 3.43c0-.81-.48-1.53-1.22-1.85-.85-.37-1.79-.58-2.78-.58-.39 0-.76.04-1.13.1.4.68.63 1.46.63 2.29V18H24v-1.57zM12 6c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3z"/>
-                                    </svg>
-                                </div>
-                                <h3 class="text-2xl font-inter font-semibold text-gray-800 mb-4">Well Baby Checkup</h3>
-                                <p class="text-gray-600 mb-6">
-                                    Regular developmental assessments and health monitoring for growing children.
-                                </p>
-                                <button onclick="openRegisterModal()" class="text-primary font-semibold hover:underline">Learn More →</button>
-                            </div>
-                        </li>
-                        
-                        <!-- Pediatric Clearance -->
-                        <li class="splide__slide">
-                            <div class="card-hover bg-white rounded-xl shadow-lg p-8 text-center border border-gray-100 h-full">
-                                <div class="service-icon">
-                                    <svg viewBox="0 0 24 24" fill="white">
-                                        <path d="M23 12l-2.44-2.79.34-3.69-3.61-.82-1.89-3.2L12 2.96 8.6 1.5 6.71 4.69 3.1 5.5l.34 3.7L1 12l2.44 2.79-.34 3.7 3.61.82L8.6 22.5l3.4-1.47 3.4 1.46 1.89-3.19 3.61-.82-.34-3.69L23 12zm-12.91 4.72l-3.8-3.81 1.48-1.48 2.32 2.33 5.85-5.87 1.48 1.48-7.33 7.35z"/>
-                                    </svg>
-                                </div>
-                                <h3 class="text-2xl font-inter font-semibold text-gray-800 mb-4">Pediatric Clearance</h3>
-                                <p class="text-gray-600 mb-6">
-                                    Medical clearance certificates for school, sports, and other activities.
-                                </p>
-                                <button onclick="openRegisterModal()" class="text-primary font-semibold hover:underline">Get Clearance →</button>
-                            </div>
-                        </li>
-                        
-                        <!-- Referral Services -->
-                        <li class="splide__slide">
-                            <div class="card-hover bg-white rounded-xl shadow-lg p-8 text-center border border-gray-100 h-full">
-                                <div class="service-icon">
-                                    <svg viewBox="0 0 24 24" fill="white">
-                                        <path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/>
-                                    </svg>
-                                </div>
-                                <h3 class="text-2xl font-inter font-semibold text-gray-800 mb-4">Referral Services</h3>
-                                <p class="text-gray-600 mb-6">
-                                    Coordinated care with specialists and other healthcare providers.
-                                </p>
-                                <button onclick="openRegisterModal()" class="text-primary font-semibold hover:underline">Request Referral →</button>
-                            </div>
-                        </li>
-                        
-                        <!-- Ear Piercing -->
-                        <li class="splide__slide">
-                            <div class="card-hover bg-white rounded-xl shadow-lg p-8 text-center border border-gray-100 h-full">
-                                <div class="service-icon">
-                                    <svg viewBox="0 0 24 24" fill="white">
-                                        <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/>
-                                    </svg>
-                                </div>
-                                <h3 class="text-2xl font-inter font-semibold text-gray-800 mb-4">Ear Piercing</h3>
-                                <p class="text-gray-600 mb-6">
-                                    Safe and professional ear piercing services for children with proper aftercare.
-                                </p>
-                                <button onclick="openRegisterModal()" class="text-primary font-semibold hover:underline">Book Service →</button>
-                            </div>
-                        </li>
-                        
-                        <!-- Medical Certification (NEW) -->
-                        <li class="splide__slide">
-                            <div class="card-hover bg-white rounded-xl shadow-lg p-8 text-center border border-gray-100 h-full">
-                                <div class="service-icon">
-                                    <svg viewBox="0 0 24 24" fill="white">
-                                        <path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zM6 20V4h7v5h5v11H6zm5-5.5l-1.5 1.5L8 16.5 11.5 20l7-7-1.5-1.5L11 17z"/>
-                                    </svg>
-                                </div>
-                                <h3 class="text-2xl font-inter font-semibold text-gray-800 mb-4">Medical Certification</h3>
-                                <p class="text-gray-600 mb-6">
-                                    Official medical certificates for school enrollment, travel, and other official requirements.
-                                </p>
-                                <button onclick="openRegisterModal()" class="text-primary font-semibold hover:underline">Get Certificate →</button>
-                            </div>
-                        </li>
+                        <?php endif; ?>
                     </ul>
                 </div>
                 
@@ -1621,6 +1593,22 @@ if (isset($_SESSION['message'])) {
         </div>
     </div>
 
+    <script src="js/shared-toast.js"></script>
     <script src="js/index.js"></script>
+    <?php if (!empty($_SESSION['__flash_toast'])): ?>
+    <script>
+    (function () {
+        var flash = <?php echo json_encode($_SESSION['__flash_toast']); ?>;
+        function fire() {
+            if (typeof window.showToast === 'function') {
+                window.showToast(flash.message, flash.type || 'info', 5000);
+            } else {
+                setTimeout(fire, 60);
+            }
+        }
+        document.addEventListener('DOMContentLoaded', fire);
+    })();
+    </script>
+    <?php unset($_SESSION['__flash_toast']); endif; ?>
 </body>
 </html>
