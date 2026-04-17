@@ -114,7 +114,8 @@ function handleForgotPassword(event) {
     event.preventDefault();
     var emailInput = document.getElementById('forgotEmail');
     if (!emailInput || !emailInput.value.trim()) {
-        alert('Please enter your email address.');
+        (window.showToast || alert)('Please enter your email address.', 'warning');
+        if (emailInput) emailInput.focus();
         return false;
     }
 
@@ -134,15 +135,15 @@ function handleForgotPassword(event) {
     })
     .then(function(response) { return response.json(); })
     .then(function(data) {
-        if (data.success) {
-            alert('If an account with that email exists, a password reset link has been sent.');
-            closeForgotPassword();
-        } else {
-            alert(data.message || 'If an account with that email exists, a password reset link has been sent.');
+        var msg = (data && data.message) ? data.message : 'If an account with that email exists, a password reset link has been sent.';
+        if (window.showToast) {
+            window.showToast(msg, data && data.success ? 'success' : 'info', 6000);
         }
+        if (data && data.success) { closeForgotPassword(); }
     })
     .catch(function() {
-        alert('If an account with that email exists, a password reset link has been sent.');
+        var msg = 'If an account with that email exists, a password reset link has been sent.';
+        if (window.showToast) window.showToast(msg, 'info', 6000);
     })
     .finally(function() {
         if (submitBtn) {
@@ -440,7 +441,7 @@ function validateLoginForm() {
     var password = document.getElementById('loginPassword');
 
     if (!email || !password || !email.value || !password.value) {
-        alert('Please fill in all fields');
+        (window.showToast || alert)('Please fill in all fields.', 'warning');
         return false;
     }
     return true;

@@ -88,15 +88,40 @@ if (isset($_GET['action']) && $_GET['action'] === 'get_appointment_details' && i
     exit();
 }
 
-// Get current user data
+// Get current user data (pull fresh from DB so profile edits show immediately)
 $current_user = [
     'id' => $_SESSION['user_id'],
     'first_name' => $_SESSION['first_name'] ?? '',
     'last_name' => $_SESSION['last_name'] ?? '',
     'email' => $_SESSION['email'] ?? '',
     'user_type' => $_SESSION['user_type'] ?? '',
-    'specialization' => $_SESSION['specialization'] ?? 'Pediatrician'
+    'specialization' => $_SESSION['specialization'] ?? 'Pediatrician',
+    'phone' => '',
+    'license_number' => '',
+    'years_of_experience' => ''
 ];
+
+$__cu_stmt = mysqli_prepare($conn, "SELECT first_name, last_name, email, phone, specialization, license_number, years_of_experience FROM users WHERE id = ? LIMIT 1");
+if ($__cu_stmt) {
+    mysqli_stmt_bind_param($__cu_stmt, "i", $_SESSION['user_id']);
+    mysqli_stmt_execute($__cu_stmt);
+    $__cu_res = mysqli_stmt_get_result($__cu_stmt);
+    if ($__cu_res && ($__cu_row = mysqli_fetch_assoc($__cu_res))) {
+        $current_user['first_name']     = $__cu_row['first_name'];
+        $current_user['last_name']      = $__cu_row['last_name'];
+        $current_user['email']          = $__cu_row['email'];
+        $current_user['phone']          = $__cu_row['phone'] ?? '';
+        $current_user['specialization'] = $__cu_row['specialization'] ?? $current_user['specialization'];
+        $current_user['license_number'] = $__cu_row['license_number'] ?? '';
+        $current_user['years_of_experience'] = $__cu_row['years_of_experience'] ?? '';
+        // Keep session in sync with any updated names so sidebar reflects reality
+        $_SESSION['first_name']    = $__cu_row['first_name'];
+        $_SESSION['last_name']     = $__cu_row['last_name'];
+        $_SESSION['email']         = $__cu_row['email'];
+        $_SESSION['specialization'] = $current_user['specialization'];
+    }
+    mysqli_stmt_close($__cu_stmt);
+}
 
 // ===== MISSING HELPER FUNCTIONS =====
 
@@ -1131,43 +1156,222 @@ function addConsultationNotes($conn, $data, $doctor_id) {
 }
 
 function add_medical_record($conn, $data, $doctor_id) {
-    $patient_id = intval($data['patient_id']);
-    $record_type = mysqli_real_escape_string($conn, $data['record_type']);
-    $diagnosis = mysqli_real_escape_string($conn, $data['diagnosis'] ?? '');
-    $symptoms = mysqli_real_escape_string($conn, $data['symptoms'] ?? '');
-    $treatment_plan = mysqli_real_escape_string($conn, $data['treatment_plan'] ?? '');
-    $notes = mysqli_real_escape_string($conn, $data['notes'] ?? '');
-    $temperature = isset($data['temperature']) ? floatval($data['temperature']) : null;
-    $blood_pressure = mysqli_real_escape_string($conn, $data['blood_pressure'] ?? '');
-    $heart_rate = isset($data['heart_rate']) ? intval($data['heart_rate']) : null;
-    $height = isset($data['height']) ? floatval($data['height']) : null;
-    $weight = isset($data['weight']) ? floatval($data['weight']) : null;
-    
-    $verify_query = "SELECT 1 FROM appointments WHERE patient_id = ? AND doctor_id = ? LIMIT 1";
-    $verify_stmt = mysqli_prepare($conn, $verify_query);
-    mysqli_stmt_bind_param($verify_stmt, "ii", $patient_id, $doctor_id);
-    mysqli_stmt_execute($verify_stmt);
-    $result = mysqli_stmt_get_result($verify_stmt);
-    
-    if (mysqli_num_rows($result) === 0) {
+    $patient_id = intval($data['patient_id'] ?? 0);
+    $record_type = trim($data['record_type'] ?? '');
+    $diagnosis = trim($data['diagnosis'] ?? '');
+    $symptoms = trim($data['symptoms'] ?? '');
+    $treatment_plan = trim($data['treatment_plan'] ?? '');
+    $notes = trim($data['notes'] ?? '');
+    $blood_pressure = trim($data['blood_pressure'] ?? '');
+
+    // Allowed record types (whitelist)
+    $allowed_types = ['CONSULTATION', 'CHECKUP', 'FOLLOW_UP', 'EMERGENCY', 'OTHER'];
+    if (!in_array(strtoupper($record_type), $allowed_types, true)) {
+        return ['success' => false, 'message' => 'Invalid record type'];
+    }
+    $record_type = strtoupper($record_type);
+
+    if ($patient_id <= 0) {
+        return ['success' => false, 'message' => 'Patient is required'];
+    }
+    if ($diagnosis === '' || $symptoms === '' || $treatment_plan === '') {
+        return ['success' => false, 'message' => 'Diagnosis, symptoms, and treatment plan are required'];
+    }
+
+    // Numeric vitals — keep as null when blank
+    $temperature = (isset($data['temperature']) && $data['temperature'] !== '') ? floatval($data['temperature']) : null;
+    $heart_rate  = (isset($data['heart_rate']) && $data['heart_rate'] !== '')   ? intval($data['heart_rate'])   : null;
+    $height      = (isset($data['height']) && $data['height'] !== '')           ? floatval($data['height'])     : null;
+    $weight      = (isset($data['weight']) && $data['weight'] !== '')           ? floatval($data['weight'])     : null;
+
+    // Range sanity checks
+    if ($temperature !== null && ($temperature < 25 || $temperature > 45)) {
+        return ['success' => false, 'message' => 'Temperature must be between 25 and 45 °C'];
+    }
+    if ($heart_rate !== null && ($heart_rate < 20 || $heart_rate > 300)) {
+        return ['success' => false, 'message' => 'Heart rate must be between 20 and 300 bpm'];
+    }
+    if ($height !== null && ($height < 0 || $height > 250)) {
+        return ['success' => false, 'message' => 'Height must be between 0 and 250 cm'];
+    }
+    if ($weight !== null && ($weight < 0 || $weight > 300)) {
+        return ['success' => false, 'message' => 'Weight must be between 0 and 300 kg'];
+    }
+    if ($blood_pressure !== '' && !preg_match('/^\d{1,3}\s*\/\s*\d{1,3}$/', $blood_pressure)) {
+        return ['success' => false, 'message' => 'Blood pressure must be in format 120/80'];
+    }
+
+    // Authorize: doctor must either (a) have or have had an appointment with the patient,
+    // (b) be a DOCTOR_OWNER (clinic owner), or (c) the patient has no assigned doctor yet.
+    $is_authorized = false;
+
+    $user_type_query = "SELECT user_type FROM users WHERE id = ?";
+    $ut_stmt = mysqli_prepare($conn, $user_type_query);
+    mysqli_stmt_bind_param($ut_stmt, "i", $doctor_id);
+    mysqli_stmt_execute($ut_stmt);
+    $ut_result = mysqli_stmt_get_result($ut_stmt);
+    $ut_row = mysqli_fetch_assoc($ut_result);
+    if ($ut_row && $ut_row['user_type'] === 'DOCTOR_OWNER') {
+        $is_authorized = true;
+    }
+    mysqli_stmt_close($ut_stmt);
+
+    if (!$is_authorized) {
+        $verify_query = "SELECT 1 FROM appointments WHERE patient_id = ? AND doctor_id = ? LIMIT 1";
+        $verify_stmt = mysqli_prepare($conn, $verify_query);
+        mysqli_stmt_bind_param($verify_stmt, "ii", $patient_id, $doctor_id);
+        mysqli_stmt_execute($verify_stmt);
+        $result = mysqli_stmt_get_result($verify_stmt);
+        if (mysqli_num_rows($result) > 0) {
+            $is_authorized = true;
+        }
+        mysqli_stmt_close($verify_stmt);
+    }
+
+    if (!$is_authorized) {
         return ['success' => false, 'message' => 'Patient not found or not authorized'];
     }
-    
-    $query = "INSERT INTO medical_records (patient_id, doctor_id, record_date, record_type, 
-              diagnosis, symptoms, temperature, blood_pressure, heart_rate, 
-              height, weight, treatment_plan, notes, created_at) 
+
+    $query = "INSERT INTO medical_records (patient_id, doctor_id, record_date, record_type,
+              diagnosis, symptoms, temperature, blood_pressure, heart_rate,
+              height, weight, treatment_plan, notes, created_at)
               VALUES (?, ?, CURDATE(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())";
-    
+
     $stmt = mysqli_prepare($conn, $query);
-    mysqli_stmt_bind_param($stmt, "iisssssdiidss", 
-        $patient_id, $doctor_id, $record_type, $diagnosis, $symptoms, 
-        $temperature, $blood_pressure, $heart_rate, $height, $weight, 
+    if (!$stmt) {
+        error_log('add_medical_record prepare failed: ' . mysqli_error($conn));
+        return ['success' => false, 'message' => 'Failed to add medical record'];
+    }
+
+    // Types: i,i,s,s,s,d,s,i,d,d,s,s  = iisssdsiddss (12 params)
+    mysqli_stmt_bind_param($stmt, "iisssdsiddss",
+        $patient_id, $doctor_id, $record_type, $diagnosis, $symptoms,
+        $temperature, $blood_pressure, $heart_rate, $height, $weight,
         $treatment_plan, $notes);
-    
+
     if (mysqli_stmt_execute($stmt)) {
         return ['success' => true, 'message' => 'Medical record added successfully'];
     }
+    error_log('add_medical_record execute failed: ' . mysqli_stmt_error($stmt));
     return ['success' => false, 'message' => 'Failed to add medical record'];
+}
+
+/**
+ * Update the currently-logged-in doctor's own profile information.
+ */
+function update_doctor_profile($conn, $data, $doctor_id) {
+    $first_name     = trim($data['first_name'] ?? '');
+    $last_name      = trim($data['last_name'] ?? '');
+    $email          = trim($data['email'] ?? '');
+    $phone          = preg_replace('/\s+/', '', $data['phone'] ?? '');
+    $specialization = trim($data['specialization'] ?? '');
+    $license_number = trim($data['license_number'] ?? '');
+    $years_raw      = trim($data['years_of_experience'] ?? '');
+
+    if ($first_name === '' || $last_name === '' || $email === '') {
+        return ['success' => false, 'message' => 'First name, last name, and email are required.'];
+    }
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        return ['success' => false, 'message' => 'Please enter a valid email address.'];
+    }
+    if ($phone !== '' && !preg_match('/^9\d{9}$/', $phone)) {
+        return ['success' => false, 'message' => 'Phone number must be 10 digits starting with 9.'];
+    }
+    if ($specialization === '') {
+        return ['success' => false, 'message' => 'Specialization is required.'];
+    }
+    if ($license_number === '') {
+        return ['success' => false, 'message' => 'License number is required.'];
+    }
+    $years = null;
+    if ($years_raw !== '') {
+        if (!ctype_digit($years_raw) || intval($years_raw) < 0 || intval($years_raw) > 80) {
+            return ['success' => false, 'message' => 'Years of experience must be between 0 and 80.'];
+        }
+        $years = intval($years_raw);
+    }
+
+    // Uniqueness check for email (excluding current user)
+    $dup_stmt = mysqli_prepare($conn, "SELECT id FROM users WHERE email = ? AND id <> ? LIMIT 1");
+    mysqli_stmt_bind_param($dup_stmt, "si", $email, $doctor_id);
+    mysqli_stmt_execute($dup_stmt);
+    $dup_res = mysqli_stmt_get_result($dup_stmt);
+    if (mysqli_num_rows($dup_res) > 0) {
+        mysqli_stmt_close($dup_stmt);
+        return ['success' => false, 'message' => 'This email is already used by another account.'];
+    }
+    mysqli_stmt_close($dup_stmt);
+
+    $phone_val = $phone === '' ? null : $phone;
+
+    $stmt = mysqli_prepare($conn,
+        "UPDATE users
+           SET first_name = ?, last_name = ?, email = ?, phone = ?,
+               specialization = ?, license_number = ?, years_of_experience = ?
+         WHERE id = ?");
+    if (!$stmt) {
+        error_log('update_doctor_profile prepare failed: ' . mysqli_error($conn));
+        return ['success' => false, 'message' => 'Failed to update profile.'];
+    }
+    mysqli_stmt_bind_param($stmt, "ssssssii",
+        $first_name, $last_name, $email, $phone_val,
+        $specialization, $license_number, $years, $doctor_id);
+
+    if (!mysqli_stmt_execute($stmt)) {
+        error_log('update_doctor_profile execute failed: ' . mysqli_stmt_error($stmt));
+        return ['success' => false, 'message' => 'Failed to update profile.'];
+    }
+
+    // Keep session in sync
+    $_SESSION['first_name'] = $first_name;
+    $_SESSION['last_name']  = $last_name;
+    $_SESSION['email']      = $email;
+    $_SESSION['specialization'] = $specialization;
+
+    return ['success' => true, 'message' => 'Profile updated successfully.'];
+}
+
+/**
+ * Change the currently-logged-in doctor's password.
+ */
+function change_doctor_password($conn, $data, $doctor_id) {
+    $current = $data['current_password'] ?? '';
+    $new     = $data['new_password'] ?? '';
+    $confirm = $data['confirm_password'] ?? '';
+
+    if ($current === '' || $new === '' || $confirm === '') {
+        return ['success' => false, 'message' => 'All password fields are required.'];
+    }
+    if ($new !== $confirm) {
+        return ['success' => false, 'message' => 'New password and confirmation do not match.'];
+    }
+    if (strlen($new) < 8) {
+        return ['success' => false, 'message' => 'New password must be at least 8 characters.'];
+    }
+    if (!preg_match('/[A-Za-z]/', $new) || !preg_match('/\d/', $new)) {
+        return ['success' => false, 'message' => 'New password must contain letters and numbers.'];
+    }
+
+    $stmt = mysqli_prepare($conn, "SELECT password FROM users WHERE id = ? LIMIT 1");
+    mysqli_stmt_bind_param($stmt, "i", $doctor_id);
+    mysqli_stmt_execute($stmt);
+    $res = mysqli_stmt_get_result($stmt);
+    $row = mysqli_fetch_assoc($res);
+    mysqli_stmt_close($stmt);
+
+    if (!$row || !password_verify($current, $row['password'])) {
+        return ['success' => false, 'message' => 'Current password is incorrect.'];
+    }
+
+    $hashed = password_hash($new, PASSWORD_DEFAULT);
+    $upd = mysqli_prepare($conn, "UPDATE users SET password = ? WHERE id = ?");
+    mysqli_stmt_bind_param($upd, "si", $hashed, $doctor_id);
+    if (!mysqli_stmt_execute($upd)) {
+        error_log('change_doctor_password failed: ' . mysqli_stmt_error($upd));
+        return ['success' => false, 'message' => 'Failed to change password.'];
+    }
+
+    return ['success' => true, 'message' => 'Password changed successfully.'];
 }
 
 function send_message_to_parent($conn, $data, $doctor_id) {
@@ -1536,7 +1740,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $patient_id = intval($_POST['patient_id']);
                     $patient = get_patient_details($conn, $patient_id, $current_user['id']);
                     if ($patient) {
-                        $response = ['success' => true, 'patient' => $patient];
+                        // Compute age
+                        $age_years = 0; $age_months = 0;
+                        if (!empty($patient['date_of_birth'])) {
+                            try {
+                                $dob = new DateTime($patient['date_of_birth']);
+                                $diff = $dob->diff(new DateTime());
+                                $age_years = (int)$diff->y;
+                                $age_months = (int)$diff->m + ($age_years * 12);
+                            } catch (Exception $e) { /* ignore */ }
+                        }
+                        $patient['age_years']  = $age_years;
+                        $patient['age_months'] = $age_months;
+
+                        // Recent medical records (up to 5)
+                        $medical_records = get_patient_medical_records($conn, $patient_id, $current_user['id']);
+                        $recent_records = array_slice($medical_records, 0, 5);
+
+                        // Most recent vitals snapshot — pick the latest record with any vital signs
+                        $latest_vitals = null;
+                        foreach ($medical_records as $mr) {
+                            $has_vital = ($mr['temperature'] !== null && $mr['temperature'] !== '')
+                                || !empty($mr['blood_pressure'])
+                                || ($mr['heart_rate'] !== null && $mr['heart_rate'] !== '')
+                                || ($mr['height'] !== null && $mr['height'] !== '')
+                                || ($mr['weight'] !== null && $mr['weight'] !== '');
+                            if ($has_vital) {
+                                $latest_vitals = [
+                                    'record_date'     => $mr['record_date'],
+                                    'temperature'     => $mr['temperature'],
+                                    'blood_pressure'  => $mr['blood_pressure'],
+                                    'heart_rate'      => $mr['heart_rate'],
+                                    'height'          => $mr['height'],
+                                    'weight'          => $mr['weight'],
+                                ];
+                                break;
+                            }
+                        }
+
+                        $response = [
+                            'success' => true,
+                            'patient' => $patient,
+                            'recent_records' => $recent_records,
+                            'latest_vitals' => $latest_vitals,
+                            'records_total' => count($medical_records)
+                        ];
                     } else {
                         $response = ['success' => false, 'message' => 'Patient not found'];
                     }
@@ -1660,6 +1908,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 case 'delete_vaccination_record':
                     $vaccination_id = intval($_POST['vaccination_id']);
                     $response = delete_vaccination_record($conn, $vaccination_id, $current_user['id']);
+                    break;
+
+                case 'update_doctor_profile':
+                    $response = update_doctor_profile($conn, $_POST, $current_user['id']);
+                    break;
+
+                case 'change_doctor_password':
+                    $response = change_doctor_password($conn, $_POST, $current_user['id']);
                     break;
             }
         }
@@ -1891,6 +2147,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 <a href="#vaccinations" data-section="vaccinations" class="nav-item">
                     <i class="fas fa-syringe mr-3"></i>
                     <span>Vaccinations</span>
+                </a>
+
+                <a href="#profile" data-section="profile" class="nav-item">
+                    <i class="fas fa-user-cog mr-3"></i>
+                    <span>Profile</span>
                 </a>
             </nav>
 
@@ -2465,6 +2726,117 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </div>
             </div>
         </div>
+
+        <!-- Profile Section -->
+        <div id="profile-section" class="section-content p-6 hidden">
+            <div class="mb-8">
+                <h1 class="text-3xl font-inter font-bold text-gray-800 mb-2">My Profile</h1>
+                <p class="text-gray-600">Update your credentials and change your password</p>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+                <!-- Edit Credentials -->
+                <div class="card card-hover p-6">
+                    <h3 class="text-xl font-inter font-semibold text-gray-800 mb-4">Edit Credentials</h3>
+                    <form id="doctorProfileForm" onsubmit="handleDoctorProfileForm(event)" class="space-y-4" novalidate>
+                        <input type="hidden" name="csrf_token" value="<?php echo $_SESSION['csrf_token']; ?>">
+                        <input type="hidden" name="action" value="update_doctor_profile">
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700 mb-1">First Name <span class="text-red-500">*</span></label>
+                                <input type="text" name="first_name" required minlength="2" maxlength="50"
+                                       value="<?php echo htmlspecialchars($current_user['first_name']); ?>"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700 mb-1">Last Name <span class="text-red-500">*</span></label>
+                                <input type="text" name="last_name" required minlength="2" maxlength="50"
+                                       value="<?php echo htmlspecialchars($current_user['last_name']); ?>"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Email <span class="text-red-500">*</span></label>
+                            <input type="email" name="email" required maxlength="100"
+                                   value="<?php echo htmlspecialchars($current_user['email']); ?>"
+                                   class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                        </div>
+
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Phone</label>
+                            <div class="flex">
+                                <span class="px-3 py-2 border border-gray-300 bg-gray-50 rounded-l-lg text-gray-700">+63</span>
+                                <input type="tel" name="phone" pattern="^9\d{9}$" maxlength="10"
+                                       value="<?php echo htmlspecialchars($current_user['phone']); ?>"
+                                       placeholder="9XXXXXXXXX"
+                                       class="flex-1 px-3 py-2 border border-l-0 border-gray-300 rounded-r-lg focus:ring-2 focus:ring-primary focus:border-transparent"
+                                       title="Phone must be 10 digits starting with 9">
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700 mb-1">Specialization <span class="text-red-500">*</span></label>
+                                <input type="text" name="specialization" required minlength="2" maxlength="100"
+                                       value="<?php echo htmlspecialchars($current_user['specialization']); ?>"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700 mb-1">License Number <span class="text-red-500">*</span></label>
+                                <input type="text" name="license_number" required minlength="3" maxlength="50"
+                                       value="<?php echo htmlspecialchars($current_user['license_number']); ?>"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Years of Experience</label>
+                            <input type="number" name="years_of_experience" min="0" max="80" step="1"
+                                   value="<?php echo htmlspecialchars((string)$current_user['years_of_experience']); ?>"
+                                   class="w-full sm:w-40 px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                        </div>
+
+                        <button type="submit" class="btn-primary text-white px-6 py-2 rounded-lg font-semibold">
+                            Save Changes
+                        </button>
+                    </form>
+                </div>
+
+                <!-- Change Password -->
+                <div class="card card-hover p-6">
+                    <h3 class="text-xl font-inter font-semibold text-gray-800 mb-4">Change Password</h3>
+                    <form id="doctorPasswordForm" onsubmit="handleDoctorPasswordForm(event)" class="space-y-4" novalidate>
+                        <input type="hidden" name="csrf_token" value="<?php echo $_SESSION['csrf_token']; ?>">
+                        <input type="hidden" name="action" value="change_doctor_password">
+
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Current Password <span class="text-red-500">*</span></label>
+                            <input type="password" name="current_password" required minlength="6" autocomplete="current-password"
+                                   class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">New Password <span class="text-red-500">*</span></label>
+                            <input type="password" name="new_password" required minlength="8" autocomplete="new-password"
+                                   pattern="^(?=.*[A-Za-z])(?=.*\d).{8,}$"
+                                   title="At least 8 characters with letters and numbers"
+                                   class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                            <p class="text-xs text-gray-500 mt-1">Minimum 8 characters, must include letters and numbers.</p>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-1">Confirm New Password <span class="text-red-500">*</span></label>
+                            <input type="password" name="confirm_password" required minlength="8" autocomplete="new-password"
+                                   class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                        </div>
+
+                        <button type="submit" class="btn-primary text-white px-6 py-2 rounded-lg font-semibold">
+                            Change Password
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
     </div>
 
     <!-- Vaccine Needs Modal -->
@@ -2762,8 +3134,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         </div>
                         
                         <div class="mb-4">
-                            <label for="record_type" class="block text-sm font-medium text-gray-700 mb-2">Record Type</label>
-                            <select id="record_type" name="record_type" required 
+                            <label for="record_type" class="block text-sm font-medium text-gray-700 mb-2">Record Type <span class="text-red-500">*</span></label>
+                            <select id="record_type" name="record_type" required
                                     class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
                                 <option value="">Select type</option>
                                 <option value="CONSULTATION">Consultation</option>
@@ -2773,61 +3145,71 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 <option value="OTHER">Other</option>
                             </select>
                         </div>
-                        
+
                         <div class="grid grid-cols-2 gap-4 mb-4">
                             <div>
                                 <label for="temperature" class="block text-sm font-medium text-gray-700 mb-2">Temperature (°C)</label>
-                                <input type="number" step="0.1" id="temperature" name="temperature"
-                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                                <input type="number" step="0.1" min="25" max="45" id="temperature" name="temperature"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent"
+                                       placeholder="e.g., 37.0">
                             </div>
                             <div>
                                 <label for="blood_pressure" class="block text-sm font-medium text-gray-700 mb-2">Blood Pressure</label>
                                 <input type="text" id="blood_pressure" name="blood_pressure"
+                                       pattern="^\d{1,3}\s*/\s*\d{1,3}$"
+                                       maxlength="10"
                                        class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent"
-                                       placeholder="e.g., 120/80">
+                                       placeholder="e.g., 120/80"
+                                       title="Format: systolic/diastolic (e.g., 120/80)">
                             </div>
                         </div>
-                        
+
                         <div class="grid grid-cols-2 gap-4 mb-4">
                             <div>
                                 <label for="heart_rate" class="block text-sm font-medium text-gray-700 mb-2">Heart Rate (BPM)</label>
-                                <input type="number" id="heart_rate" name="heart_rate"
-                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                                <input type="number" min="20" max="300" id="heart_rate" name="heart_rate"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent"
+                                       placeholder="e.g., 80">
                             </div>
                             <div>
                                 <label for="height" class="block text-sm font-medium text-gray-700 mb-2">Height (cm)</label>
-                                <input type="number" step="0.1" id="height" name="height"
-                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                                <input type="number" step="0.1" min="0" max="250" id="height" name="height"
+                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent"
+                                       placeholder="e.g., 120">
                             </div>
                         </div>
-                        
+
                         <div class="mb-4">
                             <label for="weight" class="block text-sm font-medium text-gray-700 mb-2">Weight (kg)</label>
-                            <input type="number" step="0.1" id="weight" name="weight"
-                                   class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
+                            <input type="number" step="0.1" min="0" max="300" id="weight" name="weight"
+                                   class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent"
+                                   placeholder="e.g., 25.0">
                         </div>
                         
                         <div class="mb-4">
                             <label for="diagnosis" class="block text-sm font-medium text-gray-700 mb-2">Diagnosis <span class="text-red-500">*</span></label>
                             <input type="text" id="diagnosis" name="diagnosis" required
+                                   minlength="2" maxlength="255"
                                    class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
                         </div>
 
                         <div class="mb-4">
                             <label for="symptoms" class="block text-sm font-medium text-gray-700 mb-2">Symptoms <span class="text-red-500">*</span></label>
                             <textarea id="symptoms" name="symptoms" rows="3" required
+                                      minlength="2" maxlength="2000"
                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent"></textarea>
                         </div>
 
                         <div class="mb-4">
                             <label for="treatment_plan" class="block text-sm font-medium text-gray-700 mb-2">Treatment Plan <span class="text-red-500">*</span></label>
                             <textarea id="treatment_plan" name="treatment_plan" rows="3" required
+                                      minlength="2" maxlength="2000"
                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent"></textarea>
                         </div>
-                        
+
                         <div class="mb-6">
                             <label for="medical_notes" class="block text-sm font-medium text-gray-700 mb-2">Notes</label>
-                            <textarea id="medical_notes" name="notes" rows="3"
+                            <textarea id="medical_notes" name="notes" rows="3" maxlength="2000"
                                       class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent"></textarea>
                         </div>
                         
@@ -2994,6 +3376,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     window.APPOINTMENT_CHART_DATA = <?php echo json_encode(['dates' => $appointment_chart_data['dates'] ?? [], 'counts' => $appointment_chart_data['counts'] ?? []]); ?>;
     window.VACCINATION_CHART_DATA = <?php echo json_encode(['months' => $vaccination_chart_data['months'] ?? [], 'vaccination_counts' => $vaccination_chart_data['vaccination_counts'] ?? []]); ?>;
     </script>
+    <script src="js/shared-toast.js"></script>
     <script src="js/doctor-dashboard.js"></script>
     <script>
     // ── Weekly Schedule UI ────────────────────────────────────────────────────
@@ -3075,11 +3458,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     const removeBtn = document.getElementById('schedRemoveBtn');
     if (removeBtn) {
         removeBtn.addEventListener('click', async function() {
+            const btnRef = this;
             const day = document.getElementById('schedDay').value;
             if (!day) { showSchedMsg('Please select a day to remove.', false); return; }
-            if (!confirm('Remove ' + day.charAt(0) + day.slice(1).toLowerCase() + ' from your schedule?')) return;
-            this.disabled = true;
-            this.textContent = 'Removing…';
+            const friendly = day.charAt(0) + day.slice(1).toLowerCase();
+            const ok = typeof window.appConfirm === 'function'
+                ? await window.appConfirm('Remove Day', 'Remove ' + friendly + ' from your schedule?', null, { confirmText: 'Remove' })
+                : confirm('Remove ' + friendly + ' from your schedule?');
+            if (!ok) return;
+            btnRef.disabled = true;
+            btnRef.textContent = 'Removing…';
             try {
                 const fd = new FormData();
                 fd.append('action', 'remove_weekly_schedule');
@@ -3092,8 +3480,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } catch(err) {
                 showSchedMsg('Network error. Please try again.', false);
             } finally {
-                this.disabled = false;
-                this.innerHTML = '<i class="fas fa-times mr-1"></i> Remove Day';
+                btnRef.disabled = false;
+                btnRef.innerHTML = '<i class="fas fa-times mr-1"></i> Remove Day';
             }
         });
     }

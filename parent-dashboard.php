@@ -176,14 +176,19 @@ if (!isset($_SESSION['user_id']) || $_SESSION['user_type'] !== 'PARENT') {
     exit();
 }
 
-// Display success/error messages
+// Capture flash messages to render as toasts (rendered at end of <body>)
+$__parentFlashes = [];
 if (isset($_SESSION['success_message'])) {
-    echo "<script>alert('" . addslashes($_SESSION['success_message']) . "');</script>";
+    $__parentFlashes[] = ['message' => $_SESSION['success_message'], 'type' => 'success'];
     unset($_SESSION['success_message']);
 }
 if (isset($_SESSION['error_message'])) {
-    echo "<script>alert('" . addslashes($_SESSION['error_message']) . "');</script>";
+    $__parentFlashes[] = ['message' => $_SESSION['error_message'], 'type' => 'error'];
     unset($_SESSION['error_message']);
+}
+if (isset($_SESSION['info_message'])) {
+    $__parentFlashes[] = ['message' => $_SESSION['info_message'], 'type' => 'info'];
+    unset($_SESSION['info_message']);
 }
 
 $user_id = $_SESSION['user_id'];
@@ -391,10 +396,29 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             $first_name = sanitize_input($_POST['profile_first_name'] ?? '');
             $last_name = sanitize_input($_POST['profile_last_name'] ?? '');
             $email = sanitize_input($_POST['profile_email'] ?? '');
-            $phone = sanitize_input($_POST['profile_phone'] ?? '');
+            $phone = preg_replace('/\s+/', '', $_POST['profile_phone'] ?? '');
+            $dob   = trim($_POST['profile_date_of_birth'] ?? '');
+            $gender_raw = strtoupper(trim($_POST['profile_gender'] ?? ''));
+            $address = sanitize_input($_POST['profile_address'] ?? '');
+            $ec_name  = sanitize_input($_POST['profile_emergency_name'] ?? '');
+            $ec_phone = preg_replace('/\s+/', '', $_POST['profile_emergency_phone'] ?? '');
+
+            $validGenders = ['MALE', 'FEMALE', 'OTHER'];
+            $gender = in_array($gender_raw, $validGenders, true) ? $gender_raw : null;
+
+            // Normalize date: empty string => NULL
+            $dob_value = ($dob !== '' && strtotime($dob)) ? $dob : null;
 
             if (empty($first_name) || empty($last_name) || empty($email)) {
                 $_SESSION['error_message'] = 'First name, last name, and email are required.';
+            } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                $_SESSION['error_message'] = 'Please enter a valid email address.';
+            } elseif ($phone !== '' && !preg_match('/^9\d{9}$/', $phone)) {
+                $_SESSION['error_message'] = 'Phone number must be 10 digits starting with 9.';
+            } elseif (empty($ec_name) || empty($ec_phone)) {
+                $_SESSION['error_message'] = 'Emergency contact name and phone are required.';
+            } elseif (!preg_match('/^9\d{9}$/', $ec_phone)) {
+                $_SESSION['error_message'] = 'Emergency contact phone must be 10 digits starting with 9.';
             } else {
                 // Check email uniqueness (excluding current user)
                 $check = mysqli_prepare($conn, "SELECT id FROM users WHERE email = ? AND id != ?");
@@ -404,8 +428,15 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                 if (mysqli_num_rows($check_result) > 0) {
                     $_SESSION['error_message'] = 'That email address is already in use.';
                 } else {
-                    $update = mysqli_prepare($conn, "UPDATE users SET first_name = ?, last_name = ?, email = ?, phone = ? WHERE id = ?");
-                    mysqli_stmt_bind_param($update, "ssssi", $first_name, $last_name, $email, $phone, $user_id);
+                    $update = mysqli_prepare($conn, "UPDATE users SET
+                        first_name = ?, last_name = ?, email = ?, phone = ?,
+                        date_of_birth = ?, gender = ?, address = ?,
+                        emergency_contact_name = ?, emergency_contact_phone = ?
+                        WHERE id = ?");
+                    mysqli_stmt_bind_param($update, "sssssssssi",
+                        $first_name, $last_name, $email, $phone,
+                        $dob_value, $gender, $address,
+                        $ec_name, $ec_phone, $user_id);
                     if (mysqli_stmt_execute($update)) {
                         $_SESSION['first_name'] = $first_name;
                         $_SESSION['last_name'] = $last_name;
@@ -555,12 +586,51 @@ function handleAddChild($conn, $parent_id) {
 
 
 function handleBookAppointment($conn, $user_id) {
+    if (!validate_csrf_token($_POST['csrf_token'] ?? '')) {
+        $_SESSION['error_message'] = 'Invalid request. Please refresh the page and try again.';
+        return false;
+    }
+
     $patient_id = intval($_POST['appointment_child'] ?? 0);
     $doctor_id = intval($_POST['appointment_doctor'] ?? 0);
     $appointment_date = trim($_POST['appointment_date'] ?? '');
     $appointment_time = trim($_POST['appointment_time'] ?? '');
     $appointment_type = trim($_POST['appointment_service'] ?? 'CONSULTATION');
     $reason = trim($_POST['appointment_notes'] ?? '');
+
+    // Required field validation
+    if ($patient_id <= 0 || $doctor_id <= 0 || $appointment_date === '' || $appointment_time === '') {
+        $_SESSION['error_message'] = 'Please fill in all required fields.';
+        return false;
+    }
+
+    // Date validation (must be a valid date, not in the past)
+    $dateTs = strtotime($appointment_date);
+    if ($dateTs === false) {
+        $_SESSION['error_message'] = 'Invalid appointment date.';
+        return false;
+    }
+    if ($dateTs < strtotime(date('Y-m-d'))) {
+        $_SESSION['error_message'] = 'Appointment date cannot be in the past.';
+        return false;
+    }
+
+    // Time format validation (HH:MM or HH:MM:SS)
+    if (!preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $appointment_time)) {
+        $_SESSION['error_message'] = 'Invalid appointment time.';
+        return false;
+    }
+
+    // Type whitelist validation
+    $allowed_types = ['CONSULTATION', 'VACCINATION', 'CHECKUP', 'FOLLOW_UP', 'URGENT', 'OTHER'];
+    if (!in_array($appointment_type, $allowed_types, true)) {
+        $appointment_type = 'CONSULTATION';
+    }
+
+    // Notes length cap
+    if (strlen($reason) > 1000) {
+        $reason = substr($reason, 0, 1000);
+    }
 
     // Verify child belongs to parent
     $check_query = "SELECT id FROM patients WHERE id = ? AND parent_id = ?";
@@ -1242,11 +1312,10 @@ function getVaccinationStatusBadge($status) {
                                                 Dr. <?php echo htmlspecialchars($appointment['doctor_first_name'] . ' ' . $appointment['doctor_last_name']); ?>
                                             </div>
                                             <?php if ($appointment['status'] === 'SCHEDULED'): ?>
-                                                <form method="POST" class="mt-3">
+                                                <form method="POST" class="mt-3 js-cancel-appt-form">
                                                     <input type="hidden" name="cancel_appointment" value="1">
                                                     <input type="hidden" name="cancel_appointment_id" value="<?php echo $appointment['id']; ?>">
-                                                    <button type="submit" 
-                                                            onclick="return confirm('Are you sure you want to cancel this appointment?')"
+                                                    <button type="submit"
                                                             class="text-xs text-red-600 hover:text-red-800 font-medium">
                                                         Cancel Appointment
                                                     </button>
@@ -1656,9 +1725,50 @@ function getVaccinationStatusBadge($status) {
                                         class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
                                 </div>
                                 <div>
-                                    <label class="block text-sm font-medium text-gray-700 mb-2">Phone Number</label>
-                                    <input type="tel" name="profile_phone" value="<?php echo htmlspecialchars($user['phone'] ?? ''); ?>"
+                                    <label class="block text-sm font-medium text-gray-700 mb-2">Phone Number <span class="text-red-500">*</span></label>
+                                    <input type="tel" name="profile_phone" required pattern="^9\d{9}$" title="10 digits starting with 9"
+                                        value="<?php echo htmlspecialchars($user['phone'] ?? ''); ?>"
                                         class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
+                                </div>
+                            </div>
+                            <div class="form-grid">
+                                <div>
+                                    <label class="block text-sm font-medium text-gray-700 mb-2">Date of Birth</label>
+                                    <input type="date" name="profile_date_of_birth" value="<?php echo htmlspecialchars($user['date_of_birth'] ?? ''); ?>" max="<?php echo date('Y-m-d'); ?>"
+                                        class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
+                                </div>
+                                <div>
+                                    <label class="block text-sm font-medium text-gray-700 mb-2">Gender</label>
+                                    <select name="profile_gender" class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
+                                        <?php $g = strtoupper($user['gender'] ?? ''); ?>
+                                        <option value="" <?php echo $g === '' ? 'selected' : ''; ?>>Prefer not to say</option>
+                                        <option value="MALE"   <?php echo $g === 'MALE'   ? 'selected' : ''; ?>>Male</option>
+                                        <option value="FEMALE" <?php echo $g === 'FEMALE' ? 'selected' : ''; ?>>Female</option>
+                                        <option value="OTHER"  <?php echo $g === 'OTHER'  ? 'selected' : ''; ?>>Other</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700 mb-2">Home Address</label>
+                                <input type="text" name="profile_address" maxlength="255"
+                                    value="<?php echo htmlspecialchars($user['address'] ?? ''); ?>"
+                                    class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
+                            </div>
+                            <div class="pt-2 border-t border-gray-100">
+                                <h4 class="text-sm font-semibold text-gray-700 mb-3">Emergency Contact</h4>
+                                <div class="form-grid">
+                                    <div>
+                                        <label class="block text-sm font-medium text-gray-700 mb-2">Contact Person <span class="text-red-500">*</span></label>
+                                        <input type="text" name="profile_emergency_name" required maxlength="100"
+                                            value="<?php echo htmlspecialchars($user['emergency_contact_name'] ?? ''); ?>"
+                                            class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
+                                    </div>
+                                    <div>
+                                        <label class="block text-sm font-medium text-gray-700 mb-2">Contact Phone <span class="text-red-500">*</span></label>
+                                        <input type="tel" name="profile_emergency_phone" required pattern="^9\d{9}$" title="10 digits starting with 9"
+                                            value="<?php echo htmlspecialchars($user['emergency_contact_phone'] ?? ''); ?>"
+                                            class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
+                                    </div>
                                 </div>
                             </div>
                             <div class="form-grid">
@@ -1722,29 +1832,29 @@ function getVaccinationStatusBadge($status) {
                 
                 <form method="POST" class="space-y-4 md:space-y-6">
                     <input type="hidden" name="add_child" value="1">
-                    
+
                     <div class="form-grid">
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-2">First Name</label>
-                            <input type="text" name="child_first_name" required 
+                            <label class="block text-sm font-medium text-gray-700 mb-2">First Name <span class="text-red-500">*</span></label>
+                            <input type="text" name="child_first_name" required minlength="1" maxlength="50"
                                 class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
                         </div>
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-2">Last Name</label>
-                            <input type="text" name="child_last_name" required 
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Last Name <span class="text-red-500">*</span></label>
+                            <input type="text" name="child_last_name" required minlength="1" maxlength="50"
                                 class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
                         </div>
                     </div>
-                    
+
                     <div class="form-grid">
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-2">Date of Birth</label>
-                            <input type="date" name="child_dob" required 
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Date of Birth <span class="text-red-500">*</span></label>
+                            <input type="date" name="child_dob" required max="<?php echo date('Y-m-d'); ?>"
                                 class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
                         </div>
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-2">Gender</label>
-                            <select name="child_gender" required 
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Gender <span class="text-red-500">*</span></label>
+                            <select name="child_gender" required
                                     class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
                                 <option value="">Select gender</option>
                                 <option value="MALE">Male</option>
@@ -1753,17 +1863,50 @@ function getVaccinationStatusBadge($status) {
                             </select>
                         </div>
                     </div>
-                    
+
+                    <div class="form-grid">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Blood Type</label>
+                            <select name="child_blood_type"
+                                    class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base">
+                                <option value="">Select blood type</option>
+                                <option value="A+">A+</option>
+                                <option value="A-">A-</option>
+                                <option value="B+">B+</option>
+                                <option value="B-">B-</option>
+                                <option value="AB+">AB+</option>
+                                <option value="AB-">AB-</option>
+                                <option value="O+">O+</option>
+                                <option value="O-">O-</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Height (cm)</label>
+                            <input type="number" name="child_height" step="0.1" min="0" max="250" inputmode="decimal"
+                                class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base"
+                                placeholder="e.g. 110.5">
+                        </div>
+                    </div>
+
+                    <div class="form-grid">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Weight (kg)</label>
+                            <input type="number" name="child_weight" step="0.1" min="0" max="300" inputmode="decimal"
+                                class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base"
+                                placeholder="e.g. 25.5">
+                        </div>
+                    </div>
+
                     <div>
                         <label class="block text-sm font-medium text-gray-700 mb-2">Known Allergies</label>
-                        <textarea name="child_allergies" rows="3" 
+                        <textarea name="child_allergies" rows="3" maxlength="500"
                                 class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base"
                                 placeholder="List any known allergies..."></textarea>
                     </div>
-                    
+
                     <div>
                         <label class="block text-sm font-medium text-gray-700 mb-2">Medical Conditions</label>
-                        <textarea name="child_medical_conditions" rows="3" 
+                        <textarea name="child_medical_conditions" rows="3" maxlength="500"
                                 class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base"
                                 placeholder="Any relevant medical conditions..."></textarea>
                     </div>
@@ -1795,7 +1938,8 @@ function getVaccinationStatusBadge($status) {
                 
                 <form method="POST" id="bookAppointmentForm" class="space-y-4 md:space-y-6">
                     <input type="hidden" name="book_appointment" value="1">
-                    
+                    <input type="hidden" name="csrf_token" value="<?php echo $_SESSION['csrf_token']; ?>">
+
                     <div class="form-grid">
                         <div>
                             <label class="block text-sm font-medium text-gray-700 mb-2">Select Child <span class="text-red-500">*</span></label>
@@ -1873,7 +2017,7 @@ function getVaccinationStatusBadge($status) {
                     
                     <div>
                         <label class="block text-sm font-medium text-gray-700 mb-2">Notes / Symptoms</label>
-                        <textarea name="appointment_notes" rows="3" 
+                        <textarea name="appointment_notes" rows="3" maxlength="1000"
                                 class="w-full px-3 py-2 md:px-4 md:py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm md:text-base"
                                 placeholder="Please describe any symptoms or specific concerns..."></textarea>
                     </div>
@@ -2189,6 +2333,7 @@ function getVaccinationStatusBadge($status) {
         document.body.style.overflow = '';
     }
     </script>
+    <script src="js/shared-toast.js"></script>
     <script src="js/parent-dashboard.js"></script>
     <script>
     // ── Appointment booking: restrict date picker based on doctor's schedule ──
@@ -2244,7 +2389,7 @@ function getVaccinationStatusBadge($status) {
         // Validate selected date against available list
         dateInput.addEventListener('change', function () {
             if (this.value && availableDates.length > 0 && !isDateAvailable(this.value)) {
-                alert('The selected date is not available for this doctor. Please choose another date.');
+                (window.showToast || function(m){alert(m);})('The selected date is not available for this doctor. Please choose another date.', 'warning');
                 this.value = '';
             }
         });
@@ -2257,5 +2402,40 @@ function getVaccinationStatusBadge($status) {
         if (doctorSelect.value) fetchAvailableSlots(doctorSelect.value);
     })();
     </script>
+
+    <!-- Cancel-appointment confirm handler (uses shared appConfirm) -->
+    <script>
+    (function () {
+        document.addEventListener('submit', function (e) {
+            var form = e.target;
+            if (!form || !form.classList || !form.classList.contains('js-cancel-appt-form')) return;
+            if (form.dataset.confirmed === '1') return; // already confirmed; allow submit
+            e.preventDefault();
+            var submit = function () { form.dataset.confirmed = '1'; form.submit(); };
+            if (typeof window.appConfirm === 'function') {
+                window.appConfirm('Cancel Appointment', 'Are you sure you want to cancel this appointment? This cannot be undone.', function (ok) {
+                    if (ok) submit();
+                }, { confirmText: 'Yes, cancel', cancelText: 'Keep it' });
+            } else if (confirm('Are you sure you want to cancel this appointment?')) {
+                submit();
+            }
+        });
+    })();
+    </script>
+
+    <?php if (!empty($__parentFlashes)): ?>
+    <script>
+    (function () {
+        var flashes = <?php echo json_encode($__parentFlashes); ?>;
+        function fire() {
+            if (typeof window.showToast !== 'function') { return setTimeout(fire, 60); }
+            flashes.forEach(function (f, i) {
+                setTimeout(function () { window.showToast(f.message, f.type || 'info', 5000); }, i * 120);
+            });
+        }
+        document.addEventListener('DOMContentLoaded', fire);
+    })();
+    </script>
+    <?php endif; ?>
 </body>
 </html>

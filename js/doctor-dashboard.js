@@ -8,15 +8,12 @@ var currentPatient = null;
 var currentPatientForVaccine = null;
 
 // ---- Utility Functions ----
-function escapeHtml(str) {
-    if (!str) return '';
-    var div = document.createElement('div');
-    div.appendChild(document.createTextNode(str));
-    return div.innerHTML;
-}
-
 function showNotification(message, type) {
     type = type || 'success';
+    if (typeof window.showToast === 'function') {
+        window.showToast(message, type);
+        return;
+    }
     var notification = document.getElementById('notification');
     if (!notification) return;
     notification.textContent = message;
@@ -25,6 +22,18 @@ function showNotification(message, type) {
     setTimeout(function() {
         notification.classList.remove('show');
     }, 3000);
+}
+
+// Shared confirm wrapper used in place of native confirm()
+function doctorConfirm(message, onConfirm, opts) {
+    opts = opts || {};
+    if (typeof window.appConfirm === 'function') {
+        window.appConfirm(opts.title || 'Please Confirm', message, function(ok){
+            if (ok) onConfirm();
+        }, { confirmText: opts.confirmText || 'Yes', cancelText: opts.cancelText || 'Cancel', primary: !!opts.primary });
+        return;
+    }
+    if (confirm(message)) onConfirm();
 }
 
 // ---- Mobile Sidebar Toggle ----
@@ -86,21 +95,7 @@ function closeAllModals() {
     });
 }
 
-// ---- Notification System ----
-function showNotification(message, type, duration) {
-    type = type || 'success';
-    duration = duration || 4000;
-    var notification = document.getElementById('notification');
-    if (!notification) return;
-
-    notification.textContent = message;
-    notification.className = 'notification ' + type;
-    notification.classList.add('show');
-
-    setTimeout(function() {
-        notification.classList.remove('show');
-    }, duration);
-}
+// ---- Notification System (duplicate definition removed; use earlier one) ----
 
 // ---- Initialization ----
 document.addEventListener('DOMContentLoaded', function() {
@@ -208,7 +203,7 @@ function loadPatientDetails(patientId) {
         .then(function(response) { return response.json(); })
         .then(function(data) {
             if (data.success) {
-                displayPatientDetails(data.patient);
+                displayPatientDetails(data.patient, data.latest_vitals, data.recent_records, data.records_total);
             } else {
                 patientSummary.innerHTML = '<p class="text-red-500">' + (data.message || 'Error') + '</p>';
             }
@@ -219,23 +214,88 @@ function loadPatientDetails(patientId) {
         });
 }
 
-function displayPatientDetails(patient) {
+function displayPatientDetails(patient, latestVitals, recentRecords, totalRecords) {
     var patientSummary = document.getElementById('patientSummary');
     if (!patientSummary) return;
 
     var age = patient.age_years > 0
         ? patient.age_years + ' years'
-        : patient.age_months + ' months';
+        : (patient.age_months || 0) + ' months';
 
-    patientSummary.innerHTML =
-        '<div class="text-left space-y-4">' +
+    function fmtDate(d) {
+        if (!d) return 'N/A';
+        var dt = new Date(d);
+        return isNaN(dt.getTime()) ? escapeHtml(d) : dt.toLocaleDateString();
+    }
+    function orNA(v) { return (v === null || v === undefined || v === '') ? 'N/A' : escapeHtml(String(v)); }
+
+    var html = '<div class="text-left space-y-4">';
+
+    // --- Patient Info ---
+    html +=
         '<div><h4 class="font-semibold text-gray-800 mb-2">Patient Information</h4>' +
-        '<div class="grid grid-cols-2 gap-2 text-sm">' +
-        '<div class="text-gray-600">Name:</div><div class="font-medium">' + escapeHtml(patient.first_name) + ' ' + escapeHtml(patient.last_name) + '</div>' +
-        '<div class="text-gray-600">DOB:</div><div class="font-medium">' + new Date(patient.date_of_birth).toLocaleDateString() + '</div>' +
-        '<div class="text-gray-600">Age:</div><div class="font-medium">' + age + '</div>' +
-        '<div class="text-gray-600">Gender:</div><div class="font-medium">' + escapeHtml(patient.gender || 'N/A') + '</div>' +
-        '</div></div></div>';
+        '<div class="grid grid-cols-2 gap-y-1 gap-x-3 text-sm">' +
+        '<div class="text-gray-600">Name:</div><div class="font-medium">' + escapeHtml(patient.first_name || '') + ' ' + escapeHtml(patient.last_name || '') + '</div>' +
+        '<div class="text-gray-600">DOB:</div><div class="font-medium">' + fmtDate(patient.date_of_birth) + '</div>' +
+        '<div class="text-gray-600">Age:</div><div class="font-medium">' + escapeHtml(age) + '</div>' +
+        '<div class="text-gray-600">Gender:</div><div class="font-medium">' + orNA(patient.gender) + '</div>' +
+        '<div class="text-gray-600">Blood Type:</div><div class="font-medium">' + orNA(patient.blood_type) + '</div>' +
+        '<div class="text-gray-600">Parent:</div><div class="font-medium">' + orNA((patient.parent_first || '') + ' ' + (patient.parent_last || '')) + '</div>' +
+        '<div class="text-gray-600">Parent Email:</div><div class="font-medium break-all">' + orNA(patient.parent_email) + '</div>' +
+        '</div></div>';
+
+    // --- Medical Info ---
+    if (patient.allergies || patient.medical_conditions || patient.special_notes) {
+        html += '<div><h4 class="font-semibold text-gray-800 mb-2">Medical Background</h4><div class="text-sm space-y-1">';
+        if (patient.allergies)           html += '<div><span class="text-gray-600">Allergies:</span> <span class="font-medium">' + escapeHtml(patient.allergies) + '</span></div>';
+        if (patient.medical_conditions)  html += '<div><span class="text-gray-600">Conditions:</span> <span class="font-medium">' + escapeHtml(patient.medical_conditions) + '</span></div>';
+        if (patient.special_notes)       html += '<div><span class="text-gray-600">Notes:</span> <span class="font-medium">' + escapeHtml(patient.special_notes) + '</span></div>';
+        html += '</div></div>';
+    }
+
+    // --- Recent Vitals ---
+    html += '<div><h4 class="font-semibold text-gray-800 mb-2">Recent Vitals</h4>';
+    if (!latestVitals) {
+        html += '<p class="text-sm text-gray-500">No vitals recorded yet.</p>';
+    } else {
+        html += '<div class="grid grid-cols-2 gap-y-1 gap-x-3 text-sm">' +
+            '<div class="text-gray-600">Recorded:</div><div class="font-medium">' + fmtDate(latestVitals.record_date) + '</div>' +
+            '<div class="text-gray-600">Temperature:</div><div class="font-medium">' + (latestVitals.temperature !== null && latestVitals.temperature !== '' ? escapeHtml(latestVitals.temperature) + ' °C' : 'N/A') + '</div>' +
+            '<div class="text-gray-600">Blood Pressure:</div><div class="font-medium">' + orNA(latestVitals.blood_pressure) + '</div>' +
+            '<div class="text-gray-600">Heart Rate:</div><div class="font-medium">' + (latestVitals.heart_rate ? escapeHtml(latestVitals.heart_rate) + ' bpm' : 'N/A') + '</div>' +
+            '<div class="text-gray-600">Height:</div><div class="font-medium">' + (latestVitals.height ? escapeHtml(latestVitals.height) + ' cm' : 'N/A') + '</div>' +
+            '<div class="text-gray-600">Weight:</div><div class="font-medium">' + (latestVitals.weight ? escapeHtml(latestVitals.weight) + ' kg' : 'N/A') + '</div>' +
+            '</div>';
+    }
+    html += '</div>';
+
+    // --- Recent Medical History ---
+    html += '<div><div class="flex items-center justify-between mb-2">' +
+            '<h4 class="font-semibold text-gray-800">Recent Medical History</h4>' +
+            '<span class="text-xs text-gray-500">' + (totalRecords || 0) + ' total</span>' +
+            '</div>';
+    if (!recentRecords || recentRecords.length === 0) {
+        html += '<p class="text-sm text-gray-500">No medical records yet.</p>';
+    } else {
+        html += '<div class="space-y-2">';
+        recentRecords.forEach(function(rec) {
+            html +=
+                '<div class="p-3 border border-gray-200 rounded-lg bg-gray-50">' +
+                '<div class="flex justify-between items-start mb-1">' +
+                    '<div class="text-sm font-medium text-gray-800">' + escapeHtml(rec.diagnosis || rec.record_type || 'Record') + '</div>' +
+                    '<span class="text-xs text-gray-500">' + fmtDate(rec.record_date) + '</span>' +
+                '</div>' +
+                (rec.record_type ? '<div class="text-xs text-gray-600 mb-1"><span class="inline-block px-2 py-0.5 bg-blue-100 text-blue-800 rounded">' + escapeHtml(rec.record_type) + '</span></div>' : '') +
+                (rec.symptoms ? '<div class="text-xs text-gray-700"><strong>Symptoms:</strong> ' + escapeHtml(rec.symptoms) + '</div>' : '') +
+                (rec.treatment_plan ? '<div class="text-xs text-gray-700 mt-1"><strong>Plan:</strong> ' + escapeHtml(rec.treatment_plan) + '</div>' : '') +
+                '</div>';
+        });
+        html += '</div>';
+    }
+    html += '</div>';
+
+    html += '</div>';
+    patientSummary.innerHTML = html;
 }
 
 function escapeHtml(unsafe) {
@@ -462,8 +522,12 @@ function handleVaccineNeedForm(event) {
 }
 
 function deleteVaccineNeed(vaccineNeedId) {
-    if (!confirm('Are you sure you want to delete this vaccine need?')) return;
+    doctorConfirm('Are you sure you want to delete this vaccine need?', function() {
+        _performDeleteVaccineNeed(vaccineNeedId);
+    }, { title: 'Delete Vaccine Need', confirmText: 'Delete' });
+}
 
+function _performDeleteVaccineNeed(vaccineNeedId) {
     var formData = new FormData();
     formData.append('action', 'delete_vaccine_need');
     formData.append('vaccine_need_id', vaccineNeedId);
@@ -645,29 +709,29 @@ function handleEditVaccinationForm(event) {
 }
 
 function deleteVaccinationFromRecord(vaccinationId) {
-    if (!confirm('Are you sure you want to delete this vaccination record?')) return;
+    doctorConfirm('Are you sure you want to delete this vaccination record?', function() {
+        var formData = new FormData();
+        formData.append('action', 'delete_vaccination_record');
+        formData.append('vaccination_id', vaccinationId);
+        formData.append('csrf_token', window.CSRF_TOKEN || '');
 
-    var formData = new FormData();
-    formData.append('action', 'delete_vaccination_record');
-    formData.append('vaccination_id', vaccinationId);
-    formData.append('csrf_token', window.CSRF_TOKEN || '');
+        showNotification('Deleting vaccination record...', 'info');
 
-    showNotification('Deleting vaccination record...', 'info');
-
-    fetch('', { method: 'POST', body: formData })
-        .then(function(response) { return response.json(); })
-        .then(function(data) {
-            if (data.success) {
-                showNotification(data.message, 'success');
-                if (currentPatient) loadPatientVaccinationHistory(currentPatient);
-            } else {
-                showNotification(data.message, 'error');
-            }
-        })
-        .catch(function(error) {
-            console.error('Error:', error);
-            showNotification('Failed to delete vaccination record', 'error');
-        });
+        fetch('', { method: 'POST', body: formData })
+            .then(function(response) { return response.json(); })
+            .then(function(data) {
+                if (data.success) {
+                    showNotification(data.message, 'success');
+                    if (currentPatient) loadPatientVaccinationHistory(currentPatient);
+                } else {
+                    showNotification(data.message, 'error');
+                }
+            })
+            .catch(function(error) {
+                console.error('Error:', error);
+                showNotification('Failed to delete vaccination record', 'error');
+            });
+    }, { title: 'Delete Vaccination Record', confirmText: 'Delete' });
 }
 
 // ---- Modal Openers ----
@@ -774,11 +838,15 @@ function handlePrescriptionForm(event) {
                     date: new Date().toLocaleDateString()
                 };
 
-                var action = prompt('Prescription saved! Enter:\n1 = Print\n2 = Download PDF\n(Cancel to skip)', '2');
-                if (action === '1') {
-                    printPrescription(printData);
-                } else if (action === '2') {
-                    downloadPrescriptionPDF(printData);
+                if (typeof window.appConfirm === 'function') {
+                    // Ask if they want to export the prescription (PDF); otherwise skip.
+                    window.appConfirm('Prescription saved', 'Download this prescription as a PDF now?', function(ok) {
+                        if (ok) downloadPrescriptionPDF(printData);
+                    }, { confirmText: 'Download PDF', cancelText: 'Skip', primary: true });
+                } else {
+                    var action = prompt('Prescription saved! Enter:\n1 = Print\n2 = Download PDF\n(Cancel to skip)', '2');
+                    if (action === '1') printPrescription(printData);
+                    else if (action === '2') downloadPrescriptionPDF(printData);
                 }
 
                 form.reset();
@@ -926,9 +994,73 @@ function generatePrescriptionPDF(data) {
     showNotification('Prescription PDF downloaded!', 'success');
 }
 
+function handleDoctorProfileForm(event) {
+    event.preventDefault();
+    var form = event.target;
+    if (!form.checkValidity()) { form.reportValidity(); return; }
+    var formData = new FormData(form);
+    formData.append('ajax', 'true');
+
+    showNotification('Saving profile...', 'info');
+
+    fetch('', { method: 'POST', body: formData })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            if (data.success) {
+                showNotification(data.message || 'Profile updated', 'success');
+                // Reflect new name in sidebar immediately
+                var fn = form.elements['first_name'] ? form.elements['first_name'].value : '';
+                var ln = form.elements['last_name']  ? form.elements['last_name'].value  : '';
+                var sp = form.elements['specialization'] ? form.elements['specialization'].value : '';
+                var nameEl = document.getElementById('doctorName');
+                if (nameEl && fn && ln) nameEl.textContent = 'Dr. ' + fn + ' ' + ln;
+                var specEl = document.getElementById('doctorSpecialty');
+                if (specEl && sp) specEl.textContent = sp;
+            } else {
+                showNotification(data.message || 'Failed to update profile', 'error');
+            }
+        })
+        .catch(function(err) {
+            console.error(err);
+            showNotification('Failed to update profile', 'error');
+        });
+}
+
+function handleDoctorPasswordForm(event) {
+    event.preventDefault();
+    var form = event.target;
+    if (!form.checkValidity()) { form.reportValidity(); return; }
+    var newPw = form.elements['new_password'].value;
+    var confirmPw = form.elements['confirm_password'].value;
+    if (newPw !== confirmPw) {
+        showNotification('New password and confirmation do not match', 'error');
+        return;
+    }
+    var formData = new FormData(form);
+    formData.append('ajax', 'true');
+
+    showNotification('Changing password...', 'info');
+
+    fetch('', { method: 'POST', body: formData })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+            if (data.success) {
+                showNotification(data.message || 'Password changed', 'success');
+                form.reset();
+            } else {
+                showNotification(data.message || 'Failed to change password', 'error');
+            }
+        })
+        .catch(function(err) {
+            console.error(err);
+            showNotification('Failed to change password', 'error');
+        });
+}
+
 function handleMedicalRecordForm(event) {
     event.preventDefault();
     var form = event.target;
+    if (!form.checkValidity()) { form.reportValidity(); return; }
     var formData = new FormData(form);
     formData.append('ajax', 'true');
 
@@ -978,32 +1110,42 @@ function approveAppointment(appointmentId) {
 }
 
 function rejectAppointment(appointmentId) {
+    function doReject(reason) {
+        var formData = new FormData();
+        formData.append('csrf_token', window.CSRF_TOKEN || '');
+        formData.append('action', 'reject_appointment');
+        formData.append('appointment_id', appointmentId);
+        formData.append('reason', reason);
+        formData.append('ajax', 'true');
+
+        showNotification('Rejecting appointment...', 'info');
+
+        fetch('', { method: 'POST', body: formData })
+            .then(function(response) { return response.json(); })
+            .then(function(data) {
+                if (data.success) {
+                    showNotification(data.message, 'success');
+                    setTimeout(function() { location.reload(); }, 1500);
+                } else {
+                    showNotification(data.message, 'error');
+                }
+            })
+            .catch(function(error) {
+                showNotification('Failed to reject appointment', 'error');
+                console.error('Error:', error);
+            });
+    }
+
+    // Prefer in-app prompt modal if available
+    if (typeof window.appPrompt === 'function') {
+        window.appPrompt('Reject Appointment', 'Please provide a reason for rejecting this appointment:', function(reason) {
+            if (reason && reason.trim()) doReject(reason.trim());
+        });
+        return;
+    }
     var reason = prompt('Enter reason for rejection:');
     if (!reason) return;
-
-    var formData = new FormData();
-    formData.append('csrf_token', window.CSRF_TOKEN || '');
-    formData.append('action', 'reject_appointment');
-    formData.append('appointment_id', appointmentId);
-    formData.append('reason', reason);
-    formData.append('ajax', 'true');
-
-    showNotification('Rejecting appointment...', 'info');
-
-    fetch('', { method: 'POST', body: formData })
-        .then(function(response) { return response.json(); })
-        .then(function(data) {
-            if (data.success) {
-                showNotification(data.message, 'success');
-                setTimeout(function() { location.reload(); }, 1500);
-            } else {
-                showNotification(data.message, 'error');
-            }
-        })
-        .catch(function(error) {
-            showNotification('Failed to reject appointment', 'error');
-            console.error('Error:', error);
-        });
+    doReject(reason);
 }
 
 function completeAppointment(appointmentId) {
@@ -1267,9 +1409,9 @@ function handleDoctorDayClick(dateStr, isPast, isUnavailable) {
 
     // If it's already unavailable, offer to remove it
     if (isUnavailable) {
-        if (confirm('This date is marked as unavailable. Do you want to make it available again?')) {
+        doctorConfirm('This date is marked as unavailable. Make it available again?', function() {
             toggleDoctorAvailability(dateStr, false);
-        }
+        }, { title: 'Make Date Available', confirmText: 'Yes, make available', primary: true });
     } else {
         // Fill the unavailability form date
         var dateInput = document.getElementById('unavailableDate');

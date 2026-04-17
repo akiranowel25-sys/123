@@ -592,7 +592,7 @@ $calendar_appointments = get_all_appointments_for_calendar($conn);
                                         <div class="text-sm text-gray-900"><?php echo $service['duration']; ?> mins</div>
                                     </td>
                                     <td class="px-6 py-4 whitespace-nowrap">
-                                        <div class="text-sm text-gray-900">$<?php echo number_format($service['cost'], 2); ?></div>
+                                        <div class="text-sm text-gray-900">&#8369;<?php echo number_format($service['cost'], 2); ?></div>
                                     </td>
                                     <td class="px-6 py-4 whitespace-nowrap">
                                         <span class="px-2 py-1 text-xs font-medium rounded-full <?php echo $service['active'] ? 'status-active' : 'status-inactive'; ?>">
@@ -616,20 +616,36 @@ $calendar_appointments = get_all_appointments_for_calendar($conn);
             <!-- All Appointments Section -->
             <div id="appointments-section" class="section-content p-8 hidden">
                 <div class="mb-8">
-                    <div class="flex justify-between items-center">
+                    <div class="flex flex-col md:flex-row md:justify-between md:items-center gap-4">
                         <div>
                             <h1 class="text-3xl font-inter font-bold text-gray-800 mb-2">All Appointments</h1>
                             <p class="text-gray-600">View and manage all clinic appointments</p>
                         </div>
-                        <div class="flex space-x-4">
-                            <select id="appointmentStatusFilter" onchange="filterAppointments()" class="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
-                                <option value="">All Status</option>
-                                <option value="SCHEDULED">Scheduled</option>
-                                <option value="CONFIRMED">Confirmed</option>
-                                <option value="IN_PROGRESS">In Progress</option>
-                                <option value="COMPLETED">Completed</option>
-                                <option value="CANCELLED">Cancelled</option>
-                            </select>
+                        <div class="flex flex-wrap gap-3 items-end">
+                            <div>
+                                <label for="appointmentSearch" class="block text-xs font-medium text-gray-500 mb-1">Search</label>
+                                <input type="text" id="appointmentSearch" oninput="filterAppointments()" placeholder="Patient, doctor, reason…" class="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm">
+                            </div>
+                            <div>
+                                <label for="appointmentStatusFilter" class="block text-xs font-medium text-gray-500 mb-1">Status</label>
+                                <select id="appointmentStatusFilter" onchange="filterAppointments()" class="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm">
+                                    <option value="">All Status</option>
+                                    <option value="SCHEDULED">Scheduled</option>
+                                    <option value="CONFIRMED">Confirmed</option>
+                                    <option value="IN_PROGRESS">In Progress</option>
+                                    <option value="COMPLETED">Completed</option>
+                                    <option value="CANCELLED">Cancelled</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label for="appointmentDateFrom" class="block text-xs font-medium text-gray-500 mb-1">From</label>
+                                <input type="date" id="appointmentDateFrom" onchange="filterAppointments()" class="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm">
+                            </div>
+                            <div>
+                                <label for="appointmentDateTo" class="block text-xs font-medium text-gray-500 mb-1">To</label>
+                                <input type="date" id="appointmentDateTo" onchange="filterAppointments()" class="px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent text-sm">
+                            </div>
+                            <button type="button" onclick="clearAppointmentFilters()" class="px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-700 hover:bg-gray-50">Clear</button>
                         </div>
                     </div>
                 </div>
@@ -648,9 +664,18 @@ $calendar_appointments = get_all_appointments_for_calendar($conn);
                                     <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
                                 </tr>
                             </thead>
-                            <tbody class="bg-white divide-y divide-gray-200">
+                            <tbody class="bg-white divide-y divide-gray-200" id="appointmentsTableBody">
                                 <?php foreach ($appointments as $appointment): ?>
-                                <tr class="hover:bg-gray-50">
+                                <tr class="hover:bg-gray-50 js-appointment-row"
+                                    data-status="<?php echo htmlspecialchars(strtoupper($appointment['status']), ENT_QUOTES); ?>"
+                                    data-date="<?php echo htmlspecialchars($appointment['appointment_date'], ENT_QUOTES); ?>"
+                                    data-search="<?php echo htmlspecialchars(strtolower(trim(
+                                        ($appointment['patient_first_name'] ?? '') . ' ' .
+                                        ($appointment['patient_last_name']  ?? '') . ' ' .
+                                        ($appointment['doctor_first_name']  ?? '') . ' ' .
+                                        ($appointment['doctor_last_name']   ?? '') . ' ' .
+                                        ($appointment['reason']             ?? '')
+                                    )), ENT_QUOTES); ?>">
                                     <td class="px-6 py-4 whitespace-nowrap">
                                         <div class="text-sm font-medium text-gray-900"><?php echo htmlspecialchars($appointment['patient_first_name'] . ' ' . $appointment['patient_last_name']); ?></div>
                                     </td>
@@ -676,6 +701,9 @@ $calendar_appointments = get_all_appointments_for_calendar($conn);
                                     </td>
                                 </tr>
                                 <?php endforeach; ?>
+                                <tr id="noAppointmentsRow" class="hidden">
+                                    <td colspan="7" class="px-6 py-8 text-center text-sm text-gray-500">No appointments match the current filters.</td>
+                                </tr>
                             </tbody>
                         </table>
                     </div>
@@ -1057,37 +1085,38 @@ $calendar_appointments = get_all_appointments_for_calendar($conn);
                     <p class="text-gray-600">Add new clinic service</p>
                 </div>
                 
-                <form id="addServiceForm" onsubmit="handleAddService(event)" class="space-y-6">
+                <form id="addServiceForm" onsubmit="handleAddService(event)" class="space-y-6" novalidate>
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-2">Service Name</label>
-                        <input type="text" id="serviceName" required 
+                        <label for="serviceName" class="block text-sm font-medium text-gray-700 mb-2">Service Name <span class="text-red-500">*</span></label>
+                        <input type="text" id="serviceName" name="name" required minlength="2" maxlength="100"
                                class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
                     </div>
-                    
+
                     <div>
-                        <label class="block text-sm font-medium text-gray-700 mb-2">Description</label>
-                        <textarea id="serviceDescription" rows="3" 
+                        <label for="serviceDescription" class="block text-sm font-medium text-gray-700 mb-2">Description <span class="text-red-500">*</span></label>
+                        <textarea id="serviceDescription" name="description" rows="3" required minlength="10" maxlength="500"
+                                  placeholder="Describe the service (at least 10 characters)"
                                   class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent"></textarea>
                     </div>
-                    
+
                     <div class="grid grid-cols-2 gap-4">
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-2">Duration (mins)</label>
-                            <input type="number" id="serviceDuration" value="30" required 
+                            <label for="serviceDuration" class="block text-sm font-medium text-gray-700 mb-2">Duration (mins) <span class="text-red-500">*</span></label>
+                            <input type="number" id="serviceDuration" name="duration" value="30" required min="1" max="480" step="1" inputmode="numeric"
                                    class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
                         </div>
                         <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-2">Cost ($)</label>
-                            <input type="number" id="serviceCost" step="0.01" required 
+                            <label for="serviceCost" class="block text-sm font-medium text-gray-700 mb-2">Cost (&#8369;) <span class="text-red-500">*</span></label>
+                            <input type="number" id="serviceCost" name="cost" step="0.01" min="0" required inputmode="decimal"
                                    class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
                         </div>
                     </div>
-                    
+
                     <div class="flex space-x-4">
                         <button type="submit" class="flex-1 btn-primary text-white py-3 rounded-lg font-semibold">
                             Add Service
                         </button>
-                        <button type="button" onclick="closeAddServiceModal()" 
+                        <button type="button" onclick="closeAddServiceModal()"
                                 class="flex-1 border border-gray-300 text-gray-700 py-3 rounded-lg font-semibold hover:bg-gray-50">
                             Cancel
                         </button>
@@ -1101,6 +1130,7 @@ $calendar_appointments = get_all_appointments_for_calendar($conn);
     window.CSRF_TOKEN = '<?php echo $_SESSION['csrf_token']; ?>';
     window.adminCalendarAppointments = <?php echo json_encode($calendar_appointments); ?>;
     </script>
+    <script src="js/shared-toast.js"></script>
     <script src="js/admin-dashboard-calendar.js"></script>
     <script src="js/admin-dashboard.js"></script>
     <script>
@@ -1233,11 +1263,36 @@ $calendar_appointments = get_all_appointments_for_calendar($conn);
 
     function handleAddService(event) {
         event.preventDefault();
+
+        var nameEl = document.getElementById('serviceName');
+        var descEl = document.getElementById('serviceDescription');
+        var durEl  = document.getElementById('serviceDuration');
+        var costEl = document.getElementById('serviceCost');
+
+        var name = (nameEl.value || '').trim();
+        var description = (descEl.value || '').trim();
+        var durationStr = (durEl.value || '').trim();
+        var costStr = (costEl.value || '').trim();
+
+        // Client-side validation with clear messages
+        if (!name) { showNotification('Service name is required.', 'error'); nameEl.focus(); return; }
+        if (name.length < 2) { showNotification('Service name must be at least 2 characters.', 'error'); nameEl.focus(); return; }
+        if (!description) { showNotification('Description is required.', 'error'); descEl.focus(); return; }
+        if (description.length < 10) { showNotification('Description must be at least 10 characters.', 'error'); descEl.focus(); return; }
+        if (durationStr === '' || isNaN(durationStr) || !/^\d+$/.test(durationStr)) {
+            showNotification('Duration must be a whole number of minutes.', 'error'); durEl.focus(); return;
+        }
+        var duration = parseInt(durationStr, 10);
+        if (duration < 1 || duration > 480) { showNotification('Duration must be between 1 and 480 minutes.', 'error'); durEl.focus(); return; }
+        if (costStr === '' || isNaN(costStr)) { showNotification('Cost must be a valid number (in pesos).', 'error'); costEl.focus(); return; }
+        var cost = parseFloat(costStr);
+        if (cost < 0) { showNotification('Cost cannot be negative.', 'error'); costEl.focus(); return; }
+
         var formData = new FormData();
-        formData.append('name', document.getElementById('serviceName').value);
-        formData.append('description', document.getElementById('serviceDescription').value);
-        formData.append('duration', document.getElementById('serviceDuration').value);
-        formData.append('cost', document.getElementById('serviceCost').value);
+        formData.append('name', name);
+        formData.append('description', description);
+        formData.append('duration', String(duration));
+        formData.append('cost', String(cost));
         formData.append('action', 'add_service');
         formData.append('csrf_token', '<?php echo $_SESSION['csrf_token']; ?>');
 
@@ -1467,19 +1522,25 @@ $calendar_appointments = get_all_appointments_for_calendar($conn);
     }
 
     function deleteAnnouncement(announcementId) {
-        if (!confirm('Delete this announcement? This cannot be undone.')) return;
-        var formData = new FormData();
-        formData.append('action', 'delete_announcement');
-        formData.append('csrf_token', '<?php echo $_SESSION['csrf_token']; ?>');
-        formData.append('announcement_id', announcementId);
+        var run = function () {
+            var formData = new FormData();
+            formData.append('action', 'delete_announcement');
+            formData.append('csrf_token', '<?php echo $_SESSION['csrf_token']; ?>');
+            formData.append('announcement_id', announcementId);
 
-        fetch('admin-actions-secure.php', { method: 'POST', body: formData })
-        .then(function(response) { return response.json(); })
-        .then(function(data) {
-            if (data.success) { showNotification('Announcement deleted!'); setTimeout(function() { location.reload(); }, 1000); }
-            else { showNotification(data.message || 'Error', 'error'); }
-        })
-        .catch(function(error) { showNotification('Error deleting announcement', 'error'); });
+            fetch('admin-actions-secure.php', { method: 'POST', body: formData })
+            .then(function(response) { return response.json(); })
+            .then(function(data) {
+                if (data.success) { showNotification('Announcement deleted!'); setTimeout(function() { location.reload(); }, 1000); }
+                else { showNotification(data.message || 'Error', 'error'); }
+            })
+            .catch(function(error) { showNotification('Error deleting announcement', 'error'); });
+        };
+        if (typeof window.appConfirm === 'function') {
+            window.appConfirm('Delete Announcement', 'Delete this announcement? This cannot be undone.', function(ok){ if (ok) run(); }, { confirmText: 'Delete' });
+        } else if (confirm('Delete this announcement? This cannot be undone.')) {
+            run();
+        }
     }
     </script>
     <script src="js/admin-dashboard.js"></script>

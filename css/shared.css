@@ -119,6 +119,182 @@ input:focus, select:focus, textarea:focus {
 .notification.success { background: #10B981; }
 .notification.error { background: #EF4444; }
 .notification.info { background: #3B82F6; }
+.notification.warning { background: #F59E0B; }
+
+/* ============================================
+   Shared Toast Container + Confirm Modal
+   Used across all dashboards & landing page
+   ============================================ */
+#appToastContainer {
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    z-index: 10000;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    pointer-events: none;
+    max-width: 360px;
+}
+
+.app-toast {
+    pointer-events: auto;
+    min-width: 260px;
+    max-width: 360px;
+    padding: 14px 18px;
+    border-radius: 10px;
+    color: #fff;
+    font-weight: 500;
+    font-size: 14px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    transform: translateX(420px);
+    opacity: 0;
+    transition: transform 0.35s ease, opacity 0.35s ease;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    line-height: 1.4;
+    word-wrap: break-word;
+}
+
+.app-toast.show {
+    transform: translateX(0);
+    opacity: 1;
+}
+
+.app-toast.success { background: linear-gradient(135deg, #059669, #10B981); }
+.app-toast.error { background: linear-gradient(135deg, #DC2626, #EF4444); }
+.app-toast.info { background: linear-gradient(135deg, #2563EB, #3B82F6); }
+.app-toast.warning { background: linear-gradient(135deg, #D97706, #F59E0B); }
+
+.app-toast .toast-icon {
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    margin-top: 1px;
+}
+
+.app-toast .toast-close {
+    margin-left: auto;
+    background: transparent;
+    border: 0;
+    color: rgba(255, 255, 255, 0.9);
+    cursor: pointer;
+    font-size: 18px;
+    line-height: 1;
+    padding: 0 4px;
+}
+
+/* Shared confirm modal */
+.app-confirm-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(4px);
+    z-index: 10000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease;
+}
+
+.app-confirm-backdrop.show {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.app-confirm-box {
+    background: #fff;
+    border-radius: 12px;
+    padding: 28px;
+    max-width: 420px;
+    width: calc(100% - 32px);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+    transform: translateY(-10px);
+    transition: transform 0.25s ease;
+}
+
+.app-confirm-backdrop.show .app-confirm-box {
+    transform: translateY(0);
+}
+
+.app-confirm-title {
+    font-size: 1.2rem;
+    font-weight: 600;
+    color: #111827;
+    margin-bottom: 10px;
+}
+
+.app-confirm-message {
+    color: #4B5563;
+    margin-bottom: 20px;
+    line-height: 1.5;
+}
+
+.app-confirm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.app-confirm-btn {
+    padding: 9px 18px;
+    border-radius: 8px;
+    font-weight: 600;
+    cursor: pointer;
+    border: 0;
+    font-size: 14px;
+    transition: all 0.2s ease;
+}
+
+.app-confirm-btn.cancel {
+    background: #E5E7EB;
+    color: #374151;
+}
+
+.app-confirm-btn.cancel:hover {
+    background: #D1D5DB;
+}
+
+.app-confirm-btn.confirm {
+    background: linear-gradient(135deg, #EF4444, #DC2626);
+    color: #fff;
+}
+
+.app-confirm-btn.confirm:hover {
+    filter: brightness(1.05);
+}
+
+.app-confirm-btn.confirm.primary {
+    background: linear-gradient(135deg, #ff7aa3, #e06086);
+}
+
+.app-prompt-input-wrap { margin: 12px 0; }
+.app-prompt-input {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #D1D5DB;
+    border-radius: 8px;
+    font-size: 0.95rem;
+    color: #111827;
+    outline: none;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    font-family: inherit;
+}
+.app-prompt-input:focus {
+    border-color: #ff7aa3;
+    box-shadow: 0 0 0 3px rgba(255, 122, 163, 0.2);
+}
+textarea.app-prompt-input {
+    resize: vertical;
+    min-height: 80px;
+}
+
+.app-confirm-btn.confirm.primary {
+    background: linear-gradient(135deg, var(--primary-pink), var(--light-pink));
+}
 
 /* Status Badges */
 .status-active { background: #d1fae5; color: #065f46; }

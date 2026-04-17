@@ -337,16 +337,32 @@ function handleDeleteSchedule($conn) {
 }
 
 function handleAddService($conn) {
-    $required = ['name', 'duration', 'cost'];
+    // All fields are now required (including description).
+    // Treat "0" as a legal cost/duration value — do not fail empty() on those.
+    $required = ['name', 'description', 'duration', 'cost'];
     foreach ($required as $field) {
-        if (empty($_POST[$field])) {
+        if (!isset($_POST[$field]) || trim((string)$_POST[$field]) === '') {
             echo json_encode(['success' => false, 'message' => "Missing required field: $field"]);
             return;
         }
     }
-    
+
     $name = sanitize_input($_POST['name']);
-    $description = sanitize_input($_POST['description'] ?? '');
+    $description = sanitize_input($_POST['description']);
+    if (strlen($description) < 10) {
+        echo json_encode(['success' => false, 'message' => 'Description must be at least 10 characters']);
+        return;
+    }
+
+    // Strict numeric validation to reject strings like "abc" or "10abc"
+    if (!is_numeric($_POST['duration'])) {
+        echo json_encode(['success' => false, 'message' => 'Duration must be a number']);
+        return;
+    }
+    if (!is_numeric($_POST['cost'])) {
+        echo json_encode(['success' => false, 'message' => 'Cost must be a number']);
+        return;
+    }
     $duration = intval($_POST['duration']);
     $cost = floatval($_POST['cost']);
     
